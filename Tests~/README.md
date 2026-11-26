@@ -21,11 +21,14 @@ The conservative material fallback policy has its own source-linked executable:
 ```sh
 dotnet run --project 'Tests~/MaterialFallbackPolicyChecks/MaterialFallbackPolicyChecks.csproj' --configuration Release
 dotnet run --project 'Tests~/GeometryBoundsPolicyChecks/BoundsTests.csproj' --configuration Release
+dotnet run --project 'Tests~/AvatarFbxPlanningChecks/AvatarFbxPlanningChecks.csproj' --configuration Release
 ```
 
 Material fallback tests verify that working shaders and specialized effects are not arbitrarily replaced, packed MAS is not confused with Unity's metallic/smoothness packing, and only explicit compatible property sets qualify for an approximation. Unity/GPU checks are still required to validate rendering and saved material/mesh references.
 
 Bounds policy checks cover undersized/shifted/invalid bounds, large finite coordinates, preserved expanded bounds, floating-point rounding and repeat-run stability. They do not identify which extreme-looking vertices were intended by the original modeler.
+
+Avatar FBX planning tests cover explicit root identity, path isolation, safe names, aliases, duplicate titles, occupied FBX/meta targets and deterministic whole-mod plans. Native FBX validation must additionally reimport the output and compare actual skeletal deformation, blendshapes, source immutability and bone references; a nonempty FBX alone is not a rig validation.
 
 Native Unity regressions use generated assets and a disposable project. With Unity **2021.3.16f1** installed, run these commands from the repository root:
 

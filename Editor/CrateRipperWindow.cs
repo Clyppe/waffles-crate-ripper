@@ -22,12 +22,15 @@ namespace Waffles.CrateRipper
         [SerializeField] private string search = "";
         [SerializeField] private CrateKindFilter crateKind = CrateKindFilter.All;
         [SerializeField] private bool reuseShaders = true;
+        [SerializeField] private bool exportAvatarFbx = true;
         [SerializeField] private int selected;
         [SerializeField] private string exportedAssets = "";
         [SerializeField] private string pendingDestination = "";
         [SerializeField] private string lastOutput = "";
         [SerializeField] private bool pendingWholeMod;
         [SerializeField] private bool pendingIsMap;
+        [SerializeField] private bool pendingIsAvatar;
+        [SerializeField] private string pendingAvatarName = "";
         [SerializeField] private List<string> pendingAdditionalRoots = new List<string>();
         [SerializeField] private List<string> pendingWarnings = new List<string>();
         [SerializeField] private bool browsingWarehouse = true;
@@ -164,6 +167,7 @@ namespace Waffles.CrateRipper
                     });
                 outputRoot = EditorGUILayout.TextField("Output folder", outputRoot);
                 reuseShaders = EditorGUILayout.Toggle("Recover material shaders", reuseShaders);
+                exportAvatarFbx = EditorGUILayout.Toggle("Export avatar rig as FBX", exportAvatarFbx);
                 EditorGUILayout.HelpBox("Reconnects installed shaders and replaces supported placeholder materials with textured equivalents. Specialized effects that cannot be recovered are listed in the report. Missing scripts remain in the recovered source folder.", MessageType.None);
                 EditorGUILayout.BeginHorizontal();
                 using (new EditorGUI.DisabledScope(visible.Count == 0))
@@ -174,6 +178,19 @@ namespace Waffles.CrateRipper
                         Run(token => Rip(null, true, token));
                 EditorGUILayout.EndHorizontal();
                 DrawPending();
+                using (new EditorGUI.DisabledScope(!AssetDatabase.IsValidFolder(outputRoot)))
+                    if (GUILayout.Button("Export FBX rigs from recovered avatars"))
+                    {
+                        Run(async token =>
+                        {
+                            await Task.Yield();
+                            SetStatus("Finding recovered avatar prefabs and exporting their rigs...");
+                            var sources = AvatarFbxExport.DiscoverFolder(outputRoot);
+                            var report = AvatarFbxExport.ExportFolder(outputRoot, sources, token);
+                            lastOutput = outputRoot;
+                            SetStatus("Exported " + report.exportedFiles.Count + " avatar FBX rigs. See FBX and avatar-fbx-report.json in the output folder.");
+                        });
+                    }
                 using (new EditorGUI.DisabledScope(!AssetDatabase.IsValidFolder(outputRoot)))
                     if (GUILayout.Button("Repair map meshes and materials in output folder"))
                     {
@@ -269,6 +286,7 @@ namespace Waffles.CrateRipper
             string prefab = null;
             var additionalRoots = new List<string>();
             var importWarnings = new List<string>();
+            var avatarSources = new List<AvatarFbxSource>();
             if (!wholeMod && !string.IsNullOrEmpty(crate.LocalPrefabPath))
             {
                 SetStatus("Gathering project crate dependencies...");
@@ -300,11 +318,26 @@ namespace Waffles.CrateRipper
             {
                 exportedAssets = assets; pendingDestination = destination; pendingWholeMod = false;
                 pendingIsMap = SourceCatalog.IsMap(crate); pendingAdditionalRoots = additionalRoots; pendingWarnings = importWarnings;
+                pendingIsAvatar = SourceCatalog.MatchesKind(crate, CrateKindFilter.Avatars);
+                pendingAvatarName = crate.Name;
                 RefreshPrefabChoices();
                 SetStatus("Export complete. The catalog did not identify one exact scene/prefab. Choose its root below to finish the crate import.");
                 return;
             }
-            await Import(assets, destination, prefab, wholeMod, token, additionalRoots, importWarnings);
+            if (!wholeMod && SourceCatalog.MatchesKind(crate, CrateKindFilter.Avatars))
+                avatarSources.Add(new AvatarFbxSource { Name = crate.Name, RelativePrefab = prefab });
+            if (wholeMod)
+                foreach (var avatar in crates.Where(c => SourceCatalog.MatchesKind(c, CrateKindFilter.Avatars)))
+                {
+                    try
+                    {
+                        string root = SourceCatalog.MatchMainAsset(assets, avatar);
+                        if (string.IsNullOrEmpty(root)) importWarnings.Add("Avatar FBX skipped: the exact root for " + avatar.Name + " could not be identified.");
+                        else avatarSources.Add(new AvatarFbxSource { Name = avatar.Name, RelativePrefab = root });
+                    }
+                    catch (Exception ex) { importWarnings.Add("Avatar FBX skipped for " + avatar.Name + ": " + ex.GetBaseException().Message); }
+                }
+            await Import(assets, destination, prefab, wholeMod, token, additionalRoots, importWarnings, avatarSources);
         }
 
         private string ModName()
@@ -314,7 +347,7 @@ namespace Waffles.CrateRipper
         }
 
         private async Task Import(string assets, string destination, string prefab, bool wholeMod, CancellationToken token,
-            List<string> additionalRoots = null, List<string> importWarnings = null)
+            List<string> additionalRoots = null, List<string> importWarnings = null, List<AvatarFbxSource> avatarSources = null)
         {
             var scripts = UnityBindings.Scripts();
             var shaders = reuseShaders ? UnityBindings.Shaders() : null;
@@ -333,8 +366,17 @@ namespace Waffles.CrateRipper
             File.WriteAllText(Path.Combine(ProjectRoot, destination, "recovery-report.json"),
                 Newtonsoft.Json.JsonConvert.SerializeObject(report, Newtonsoft.Json.Formatting.Indented) + "\n");
             await ValidatePrefabs(report, token);
+            if (exportAvatarFbx && avatarSources != null && avatarSources.Count > 0)
+            {
+                SetStatus("Exporting avatar skeletons and skinned meshes as FBX...");
+                var fbx = AvatarFbxExport.ExportFolder(destination, avatarSources, token);
+                report.avatarFbxFiles.AddRange(fbx.exportedFiles);
+                report.warnings.AddRange(fbx.warnings);
+                File.WriteAllText(Path.Combine(ProjectRoot, destination, "recovery-report.json"),
+                    Newtonsoft.Json.JsonConvert.SerializeObject(report, Newtonsoft.Json.Formatting.Indented) + "\n");
+            }
             ClearPending();
-            SetStatus("Imported into " + destination + ". " + RepairStatus(rendering) + " " + report.missingScripts.Count + " unresolved script entries. See the repair report.");
+            SetStatus("Imported into " + destination + ". " + RepairStatus(rendering) + " " + report.avatarFbxFiles.Count + " FBX rigs exported; " + report.missingScripts.Count + " unresolved script entries. See the repair report.");
         }
 
         private sealed class RenderingRepairSummary
@@ -413,7 +455,7 @@ namespace Waffles.CrateRipper
             AssetDatabase.Refresh();
         }
 
-        private void ClearPending() { exportedAssets = ""; pendingDestination = ""; exportedPrefabs = null; pendingAdditionalRoots.Clear(); pendingWarnings.Clear(); pendingIsMap = false; }
+        private void ClearPending() { exportedAssets = ""; pendingDestination = ""; exportedPrefabs = null; pendingAdditionalRoots.Clear(); pendingWarnings.Clear(); pendingIsMap = false; pendingIsAvatar = false; pendingAvatarName = ""; }
         private void RefreshPrefabChoices()
         { exportedPrefabs = Directory.GetFiles(exportedAssets, pendingIsMap ? "*.unity" : "*.prefab", SearchOption.AllDirectories).Select(p => UnityBindings.Relative(exportedAssets, p)).OrderBy(p => p).ToArray(); selectedPrefab = 0; }
         private void DrawPending()
@@ -427,7 +469,10 @@ namespace Waffles.CrateRipper
             {
                 var assets = exportedAssets; var target = pendingDestination; var root = exportedPrefabs[selectedPrefab];
                 var extra = pendingAdditionalRoots.ToList(); var warnings = pendingWarnings.ToList();
-                Run(token => Import(assets, target, root, pendingWholeMod, token, extra, warnings));
+                var avatarSources = pendingIsAvatar ? new List<AvatarFbxSource> {
+                    new AvatarFbxSource { Name = pendingAvatarName, RelativePrefab = root }
+                } : new List<AvatarFbxSource>();
+                Run(token => Import(assets, target, root, pendingWholeMod, token, extra, warnings, avatarSources));
             }
         }
     }

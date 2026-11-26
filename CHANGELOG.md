@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0 — 2026-11-26
+
+- Export identified avatar crates as binary FBX models alongside the recovered Unity assets, with a generic skeleton, skin weights and supported blendshapes.
+- Export a separate script-free bind-pose copy; retain the recovered prefab and report missing/invalid rigs and coincident-vertex export limitations.
+- Add folder and selected-prefab actions for existing avatar imports, safe numbered filenames and per-avatar FBX reports.
+- Pin the official Unity FBX Exporter 5.1.6 dependency and use explicit model-only settings independent of the user's exporter preferences.
+
 ## 1.1.1 — 2026-11-26
 
 - Recover supported placeholder map materials with compatible textured shaders, retaining material backups and reporting specialized shaders that still need manual work.

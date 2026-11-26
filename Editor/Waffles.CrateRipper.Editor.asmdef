@@ -1,7 +1,7 @@
 {
   "name": "Waffles.CrateRipper.Editor",
   "rootNamespace": "Waffles.CrateRipper",
-  "references": ["Unity.Newtonsoft.Json"],
+  "references": ["Unity.Newtonsoft.Json", "Unity.Formats.Fbx.Editor"],
   "includePlatforms": ["Editor"],
   "autoReferenced": true
 }
