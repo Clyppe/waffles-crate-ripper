@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework><ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable><LangVersion>9.0</LangVersion><EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <UnityManaged Condition="'$(UnityManaged)' == ''">C:\Program Files\Unity\Hub\Editor\2021.3.16f1\Editor\Data\Managed</UnityManaged>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="BindingsBoundary.cs" />
+    <Compile Include="../../Editor/MaterialShaderRecovery.cs" Link="MaterialShaderRecovery.cs" />
+    <Compile Include="../../Editor/MaterialFallbackPolicy.cs" Link="MaterialFallbackPolicy.cs" />
+    <Compile Include="../../Editor/RecoveryModels.cs" Link="RecoveryModels.cs" />
+    <Compile Include="../../Editor/LongPathIO.cs" Link="LongPathIO.cs" />
+    <Reference Include="UnityEditor.CoreModule"><HintPath>$(UnityManaged)\UnityEngine\UnityEditor.CoreModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(UnityManaged)\UnityEngine\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>

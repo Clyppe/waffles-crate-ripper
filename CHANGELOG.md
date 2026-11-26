@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1 — 2026-11-26
+
+- Recover supported placeholder map materials with compatible textured shaders, retaining material backups and reporting specialized shaders that still need manual work.
+- Check recovered scenes and prefabs for missing meshes, invalid geometry, unresolved static batches and incorrect mesh bounds. Restore undersized bounds on scoped non-skinned meshes without reshaping their geometry.
+- Run mesh and material recovery automatically after import, with one repair action for existing recovered folders and separate diagnostic reports.
+
 ## 1.1.0 — 2026-10-30
 
 - Recover individual BONELAB and modded map scenes and avatars, with explicit crate type filtering.

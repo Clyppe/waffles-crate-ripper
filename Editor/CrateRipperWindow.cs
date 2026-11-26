@@ -163,8 +163,8 @@ namespace Waffles.CrateRipper
                         EditorPrefs.SetString("Waffles.CrateRipper.Backend", backend);
                     });
                 outputRoot = EditorGUILayout.TextField("Output folder", outputRoot);
-                reuseShaders = EditorGUILayout.Toggle("Reconnect installed shaders", reuseShaders);
-                EditorGUILayout.HelpBox("Installed SDK scripts are matched by full type name. Missing code stays in the report and recovered source folder. Compiled shader exports may need an installed shader or manual shader work.", MessageType.None);
+                reuseShaders = EditorGUILayout.Toggle("Recover material shaders", reuseShaders);
+                EditorGUILayout.HelpBox("Reconnects installed shaders and replaces supported placeholder materials with textured equivalents. Specialized effects that cannot be recovered are listed in the report. Missing scripts remain in the recovered source folder.", MessageType.None);
                 EditorGUILayout.BeginHorizontal();
                 using (new EditorGUI.DisabledScope(visible.Count == 0))
                     if (GUILayout.Button("Rip selected crate", GUILayout.Height(32)))
@@ -175,20 +175,16 @@ namespace Waffles.CrateRipper
                 EditorGUILayout.EndHorizontal();
                 DrawPending();
                 using (new EditorGUI.DisabledScope(!AssetDatabase.IsValidFolder(outputRoot)))
-                    if (GUILayout.Button("Repair shaders in output folder"))
+                    if (GUILayout.Button("Repair map meshes and materials in output folder"))
                     {
-                        try { SetStatus("Reconnected " + MaterialShaderRecovery.RepairFolder(outputRoot) + " material shaders. See shader-repair-report.txt."); }
-                        catch (Exception exception) { error = exception.Message; Debug.LogException(exception); }
-                    }
-                using (new EditorGUI.DisabledScope(!AssetDatabase.IsValidFolder(outputRoot)))
-                    if (GUILayout.Button("Repair static meshes in output folder"))
-                    {
-                        try
+                        Run(async token =>
                         {
-                            var repaired = StaticMeshRecovery.RepairFolder(outputRoot);
-                            SetStatus("Made " + repaired.repairedRenderers + " static renderers editable. See static-mesh-repair-report.json.");
-                        }
-                        catch (Exception exception) { error = exception.Message; Debug.LogException(exception); }
+                            await Task.Yield();
+                            SetStatus("Checking recovered meshes, bounds and materials...");
+                            var repaired = RepairRendering(outputRoot, reuseShaders, token);
+                            lastOutput = outputRoot;
+                            SetStatus(RepairStatus(repaired) + " See map-repair-summary.json and map-geometry-repair-report.json.");
+                        });
                     }
             }
             if (busy)
@@ -204,7 +200,11 @@ namespace Waffles.CrateRipper
                 if (GUILayout.Button("Show extracted folder"))
                 { var asset = AssetDatabase.LoadMainAssetAtPath(lastOutput); if (asset != null) { EditorGUIUtility.PingObject(asset); Selection.activeObject = asset; } }
                 if (GUILayout.Button("Open repair report"))
-                { var path = Path.Combine(ProjectRoot, lastOutput, "recovery-report.json"); if (File.Exists(path)) EditorUtility.RevealInFinder(path); }
+                {
+                    var path = Path.Combine(ProjectRoot, lastOutput, "map-repair-summary.json");
+                    if (!File.Exists(path)) path = Path.Combine(ProjectRoot, lastOutput, "recovery-report.json");
+                    if (File.Exists(path)) EditorUtility.RevealInFinder(path);
+                }
                 EditorGUILayout.EndHorizontal();
             }
             EditorGUILayout.EndScrollView();
@@ -324,14 +324,49 @@ namespace Waffles.CrateRipper
             lastOutput = destination;
             AssetDatabase.Refresh();
             if (importWarnings != null) report.warnings.AddRange(importWarnings);
-            SetStatus("Restoring editable static meshes in recovered scenes and prefabs...");
-            var meshRepair = StaticMeshRecovery.RepairFolder(destination, token);
-            report.warnings.AddRange(meshRepair.warnings);
+            SetStatus("Restoring editable map meshes and textured materials...");
+            var rendering = RepairRendering(destination, reuseShaders, token);
+            report.repairedStaticRenderers = rendering.repairedStaticRenderers;
+            report.repairedMeshBounds = rendering.repairedMeshBounds;
+            report.recoveredMaterials = rendering.recoveredMaterials;
+            report.warnings.AddRange(rendering.warnings);
             File.WriteAllText(Path.Combine(ProjectRoot, destination, "recovery-report.json"),
                 Newtonsoft.Json.JsonConvert.SerializeObject(report, Newtonsoft.Json.Formatting.Indented) + "\n");
             await ValidatePrefabs(report, token);
             ClearPending();
-            SetStatus("Imported into " + destination + ". Repaired " + report.repairedScriptReferences + " script references; " + report.missingScripts.Count + " unresolved script entries. See the repair report.");
+            SetStatus("Imported into " + destination + ". " + RepairStatus(rendering) + " " + report.missingScripts.Count + " unresolved script entries. See the repair report.");
+        }
+
+        private sealed class RenderingRepairSummary
+        {
+            public int repairedStaticRenderers;
+            public int repairedMeshBounds;
+            public int recoveredMaterials;
+            public List<string> warnings = new List<string>();
+        }
+
+        private static RenderingRepairSummary RepairRendering(string folder, bool materials, CancellationToken token)
+        {
+            var result = new RenderingRepairSummary();
+            var batches = StaticMeshRecovery.RepairFolder(folder, token);
+            result.repairedStaticRenderers = batches.repairedRenderers;
+            result.warnings.AddRange(batches.warnings);
+            token.ThrowIfCancellationRequested();
+            var geometry = MapGeometryRecovery.RepairFolder(folder, token);
+            result.repairedMeshBounds = geometry.repairedBounds;
+            result.warnings.AddRange(geometry.warnings);
+            token.ThrowIfCancellationRequested();
+            if (materials) result.recoveredMaterials = MaterialShaderRecovery.RepairFolder(folder);
+            File.WriteAllText(Path.Combine(ProjectRoot, folder, "map-repair-summary.json"),
+                Newtonsoft.Json.JsonConvert.SerializeObject(result, Newtonsoft.Json.Formatting.Indented) + "\n");
+            AssetDatabase.Refresh();
+            return result;
+        }
+
+        private static string RepairStatus(RenderingRepairSummary value)
+        {
+            return "Restored " + value.repairedStaticRenderers + " static renderers, " + value.repairedMeshBounds +
+                " mesh bounds and " + value.recoveredMaterials + " materials.";
         }
 
         private static async Task ValidatePrefabs(RecoveryReport report, CancellationToken token)

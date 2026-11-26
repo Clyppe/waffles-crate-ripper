@@ -24,6 +24,9 @@ namespace Waffles.CrateRipper
         public int copiedFiles;
         public int repairedScriptReferences;
         public int reusedShaders;
+        public int repairedStaticRenderers;
+        public int repairedMeshBounds;
+        public int recoveredMaterials;
         public List<string> warnings = new List<string>();
         public List<string> missingScripts = new List<string>();
         public List<string> prefabs = new List<string>();

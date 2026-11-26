@@ -11,7 +11,7 @@ Unity **2021.3 or newer**, Windows x64. The Marrow SDK is recommended for reconn
 3. Paste:
 
    ```text
-   https://github.com/Clyppe/waffles-crate-ripper.git#v1.1.0
+   https://github.com/Clyppe/waffles-crate-ripper.git#v1.1.1
    ```
 
 4. Open **Tools â†’ Waffles â†’ Crate Ripper**.
@@ -43,7 +43,15 @@ Large file work runs in the background. **Cancel operation** stops extraction. J
 
 Imported static batches are converted into individual mesh assets in `_EditableMeshes`. Each renderer receives only its own submeshes, transformed back to the object's local coordinates. UVs, normals, tangents, vertex colors and material assignments are retained. Moving, rotating or turning the object into a prefab then moves its visible geometry along with its colliders. Skinned avatar meshes are left intact.
 
-For maps already imported by an older version, enter the recovered folder in **Output folder** and click **Repair static meshes in output folder**. Save any edits to open scenes first. The repair preserves scene layouts, does not rebuild colliders or change authored geometry, and writes `static-mesh-repair-report.json`. It saves repaired scenes and prefabs; keeping a copy before editing a recovered project is useful. Moving a lightmapped object still requires rebaking lighting for its new position.
+Map recovery also checks actual vertex/index data, missing mesh references and unresolved static batches. Finite non-skinned meshes with undersized bounds receive a scoped copy with corrected bounds; positions, triangles, UVs, transforms and deliberately expanded bounds are preserved. The results identify the scene/prefab and object hierarchy in `map-geometry-repair-report.json`. Invalid source geometry is reported rather than reshaped or deleted.
+
+**Recover material shaders** is enabled by default. Original compiled shaders may export as placeholders that ignore textures. For supported surface materials the tool reconnects a working installed shader, or maps the saved textures, UV scale/offset, normal and PBR inputs to a compatible LitMAS/URP material. Working authored shaders are preserved. Original material/shader files are retained as inert text in `_ShaderRecoveryOriginals` before a replacement.
+
+These are visual approximations for missing shader source. Animated rain, custom vertex deformation, refraction, specialized sky/grass/particle effects and the original custom baked lighting are not recreated. Unresolved shaders stay in `shader-repair-report.txt` rather than receiving an arbitrary surface shader.
+
+For an existing import, choose its recovered folder as **Output folder**, then click **Repair map meshes and materials in output folder**. New imports run the same checks automatically. `map-repair-summary.json` lists completed repairs; the detailed geometry and shader reports list remaining issues.
+
+Save edits to open scenes before repairing an existing import. Completed static-batch repairs are recorded in `static-mesh-repair-report.json` and saved to the recovered scenes/prefabs. Moving a lightmapped object still requires rebaking lighting for its new position.
 
 ## Prefab and script repair
 
@@ -51,7 +59,7 @@ Every recovered prefab and scene is scanned. Identifiable MonoScript references 
 
 When the original MonoSH or Bakery MonoSH MAS shader is unavailable, the importer can reconnect its shared material properties to the installed **SLZ/LitMAS/LitMAS Standard** shader. Textures, UV transforms, colors and scalar values are retained. This is a compatible replacement; the original baked MonoSH/Bakery lighting is not reconstructed, and the report identifies the substitution. Functional exact-name shader matches take precedence.
 
-For an existing import, click **Repair shaders in output folder**, or use **Tools → Waffles → Repair Recovered Shaders** for the default `Assets/Ripped Crates` folder. The action supports Unity Undo and writes `shader-repair-report.txt`.
+For shader-only repair, use **Tools → Waffles → Repair Recovered Shaders** on the default `Assets/Ripped Crates` folder. Material edits support Unity Undo and write `shader-repair-report.txt`.
 
 Spawn policy ScriptableObjects are recovered with their original pooling settings and references. When the original script identity is missing, only the complete known SDK policy field schema is eligible for reconnection. Missing policy dependencies are listed in `missingSpawnPolicies`; the tool does not invent default policies.
 
