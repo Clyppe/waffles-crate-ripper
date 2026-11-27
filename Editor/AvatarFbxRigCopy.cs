@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -33,22 +34,26 @@ namespace Waffles.CrateRipper
             var transforms = new Dictionary<Transform, Transform>();
             var skinTargets = new Dictionary<Transform, Matrix4x4>();
             var boneTargets = new Dictionary<Transform, Matrix4x4>();
+            var unusedBoneTargets = new Dictionary<Transform, Matrix4x4>();
             var bones = new HashSet<Transform>();
             var skins = source.GetComponentsInChildren<SkinnedMeshRenderer>(true);
             var filters = source.GetComponentsInChildren<MeshFilter>(true);
             int meshCount = 0;
             bool weighted = false;
             Matrix4x4 sourceToRoot = Inverse(source.transform.localToWorldMatrix, source.transform, "avatar root");
+            Matrix4x4 copyRootFrame = Matrix4x4.TRS(source.transform.localPosition, source.transform.localRotation, source.transform.localScale);
 
             foreach (var skin in skins)
             {
                 if (!skin.sharedMesh) throw Error(skin.transform, "the skinned mesh is missing");
-                var bind = skin.sharedMesh.bindposes;
+                var readable = CopyMesh(skin.sharedMesh, skin.transform);
+                var bind = readable.bindposes;
                 var skinBones = skin.bones;
                 if (skinBones.Length == 0 || skinBones.Length != bind.Length)
                     throw Error(skin.transform, "bone and bind-pose counts do not match, or there are no bones");
                 if (skin.rootBone && !IsInside(skin.rootBone, source.transform))
                     throw Error(skin.transform, "the root bone is outside the avatar prefab");
+                weighted |= CheckSkin(readable, skinBones.Length, skin.transform, out var usedBones);
                 Matrix4x4 rendererFrame = sourceToRoot * skin.transform.localToWorldMatrix;
                 CheckFinite(rendererFrame, skin.transform, "mesh transform");
                 skinTargets[skin.transform] = rendererFrame;
@@ -59,14 +64,27 @@ namespace Waffles.CrateRipper
                         throw Error(skin.transform, "bone " + i + " is missing or outside the avatar prefab");
                     Matrix4x4 candidate = rendererFrame * Inverse(bind[i], skin.transform, "bind pose " + i);
                     CheckFinite(candidate, bone, "rest transform");
-                    if (boneTargets.TryGetValue(bone, out var previous) && !Near(previous, candidate))
-                        throw Error(bone, "different skinned meshes disagree about this bone's bind pose");
-                    boneTargets[bone] = candidate;
                     bones.Add(bone);
+                    if (!usedBones[i])
+                    {
+                        if (!unusedBoneTargets.ContainsKey(bone)) unusedBoneTargets.Add(bone, candidate);
+                        continue;
+                    }
+                    if (IsReflected(copyRootFrame * candidate))
+                        throw Error(bone, "mirrored joint bind poses are not supported by Unity's FBX exporter; the recovered prefab is retained");
+                    if (boneTargets.TryGetValue(bone, out var previous))
+                    {
+                        if (!Near(previous, candidate))
+                            AddWarning(Path(bone) + ": weighted meshes use different bind rest frames. The first weighted frame defines the editable joint pose; original per-mesh bind matrices and mesh data are preserved in the FBX skin clusters.");
+                    }
+                    else boneTargets.Add(bone, candidate);
                 }
-                weighted |= CheckSkin(skin.sharedMesh, skinBones.Length, skin.transform);
                 meshCount++;
             }
+            // Exporters still need valid bind arrays for unused bone slots, but
+            // those slots must not override a joint's genuinely weighted rest frame.
+            foreach (var bone in unusedBoneTargets)
+                if (!boneTargets.ContainsKey(bone.Key)) boneTargets.Add(bone.Key, bone.Value);
             foreach (var filter in filters)
             {
                 if (!filter.sharedMesh) continue;
@@ -107,6 +125,9 @@ namespace Waffles.CrateRipper
                     throw Error(bone.Key, "mirrored joint bind poses (including a reflected root or ancestor) are not supported by Unity's FBX exporter; the recovered prefab is retained");
             // Parents are visited first. Helpers keep their authored local TRS;
             // weighted joints use the shared rest frame, not a runtime pose.
+            // Keep each mesh's original bind array: FBX clusters store their own
+            // link bind matrix, so legitimate eye/garment bind offsets survive
+            // without baking positions, changing weights, or rewriting morphs.
             // A renderer under a joint keeps its mesh coordinate frame while
             // the surrounding skeleton is restored, so its bind poses remain valid.
             foreach (var original in originals)
@@ -150,21 +171,36 @@ namespace Waffles.CrateRipper
         private Mesh CopyMesh(Mesh source, Transform owner)
         {
             if (meshes.TryGetValue(source, out var existing)) return existing;
-            var vertices = source.vertices;
-            if (vertices.Length == 0) throw Error(owner, "the mesh has no vertices");
-            foreach (var vertex in vertices)
-                if (!Finite(vertex.x) || !Finite(vertex.y) || !Finite(vertex.z))
-                    throw Error(owner, "the mesh contains non-finite vertex coordinates");
-            CheckBlendWelding(source, vertices, owner);
             var mesh = Object.Instantiate(source);
             meshes.Add(source, mesh);
             mesh.name = source.name;
             mesh.hideFlags = HideFlags.HideAndDontSave;
+            if (!mesh.isReadable)
+            {
+                // Editor-loaded meshes retain their serialized CPU buffers.
+                // Unlock only this owned, unsaved clone; never reimport or
+                // change the source asset's Read/Write setting.
+                using (var serialized = new SerializedObject(mesh))
+                {
+                    var readable = serialized.FindProperty("m_IsReadable");
+                    if (readable == null) throw Error(owner, "the owned mesh clone cannot enable Read/Write access");
+                    readable.boolValue = true;
+                    serialized.ApplyModifiedPropertiesWithoutUndo();
+                }
+                if (!mesh.isReadable) throw Error(owner, "the owned mesh clone is still unreadable");
+            }
+            var vertices = mesh.vertices;
+            if (vertices.Length == 0) throw Error(owner, "the mesh has no vertices");
+            foreach (var vertex in vertices)
+                if (!Finite(vertex.x) || !Finite(vertex.y) || !Finite(vertex.z))
+                    throw Error(owner, "the mesh contains non-finite vertex coordinates");
+            CheckBlendWelding(mesh, vertices, owner);
             return mesh;
         }
 
-        private bool CheckSkin(Mesh mesh, int boneCount, Transform owner)
+        private bool CheckSkin(Mesh mesh, int boneCount, Transform owner, out bool[] usedBones)
         {
+            usedBones = new bool[boneCount];
             using (var counts = mesh.GetBonesPerVertex())
             using (var weights = mesh.GetAllBoneWeights())
             {
@@ -173,8 +209,11 @@ namespace Waffles.CrateRipper
                 for (int i = 0; i < counts.Length; i++) offsets[i + 1] = checked(offsets[i] + counts[i]);
                 if (offsets[counts.Length] != weights.Length) throw Error(owner, "skin influence data is incomplete");
                 foreach (var weight in weights)
+                {
                     if (!Finite(weight.weight) || weight.weight <= 0 || weight.boneIndex < 0 || weight.boneIndex >= boneCount)
                         throw Error(owner, "skin influences contain invalid weights or bone indices");
+                    usedBones[weight.boneIndex] = true;
+                }
                 var vertices = mesh.vertices;
                 var first = new Dictionary<Vector3, int>();
                 for (int v = 0; v < vertices.Length; v++)

@@ -22,6 +22,7 @@ The conservative material fallback policy has its own source-linked executable:
 dotnet run --project 'Tests~/MaterialFallbackPolicyChecks/MaterialFallbackPolicyChecks.csproj' --configuration Release
 dotnet run --project 'Tests~/GeometryBoundsPolicyChecks/BoundsTests.csproj' --configuration Release
 dotnet run --project 'Tests~/AvatarFbxPlanningChecks/AvatarFbxPlanningChecks.csproj' --configuration Release
+dotnet run --project 'Tests~/AvatarFbxSourceIdentityChecks/AvatarFbxSourceIdentityChecks.csproj' --configuration Release
 ```
 
 Material fallback tests verify that working shaders and specialized effects are not arbitrarily replaced, packed MAS is not confused with Unity's metallic/smoothness packing, and only explicit compatible property sets qualify for an approximation. Unity/GPU checks are still required to validate rendering and saved material/mesh references.

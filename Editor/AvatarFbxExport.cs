@@ -31,8 +31,7 @@ namespace Waffles.CrateRipper
             string folder = (outputFolder ?? "").Replace('\\', '/').TrimEnd('/');
             if (!AssetDatabase.IsValidFolder(folder)) throw new ArgumentException("Choose an existing recovered folder inside Assets.");
             var report = new AvatarFbxExportReport { outputFolder = folder };
-            report.sources = (sources ?? Enumerable.Empty<AvatarFbxSource>()).Where(s => s != null)
-                .Select(s => new AvatarFbxSource { Name = s.Name, RelativePrefab = s.RelativePrefab }).ToList();
+            report.sources = AvatarFbxSourceIdentity.Deduplicate(sources);
             string fbxFolder = folder + "/FBX";
             var occupied = Directory.Exists(fbxFolder)
                 ? Directory.EnumerateFiles(fbxFolder, "*", SearchOption.TopDirectoryOnly).ToArray() : new string[0];
@@ -147,30 +146,42 @@ namespace Waffles.CrateRipper
             string folder = (outputFolder ?? "").Replace('\\', '/').TrimEnd('/');
             if (!(folder == "Assets" || folder.StartsWith("Assets/", StringComparison.Ordinal)) || !AssetDatabase.IsValidFolder(folder))
                 throw new ArgumentException("Choose an existing recovered folder inside Assets.");
-            var result = new List<AvatarFbxSource>();
+            var groups = new List<IEnumerable<AvatarFbxSource>>();
             // Saved crate identities also support SDK-missing recovered prefabs.
-            foreach (var file in Directory.EnumerateFiles(folder, "avatar-fbx-report.json", SearchOption.AllDirectories))
+            // A specific avatar's report retains its crate title; an aggregate
+            // parent report may contain old SDK filename aliases. Read the
+            // specific reports first and never append SDK aliases to them.
+            foreach (var file in Directory.EnumerateFiles(folder, "avatar-fbx-report.json", SearchOption.AllDirectories)
+                .Select(path => path.Replace('\\', '/'))
+                .OrderByDescending(path => path.Count(character => character == '/'))
+                .ThenBy(path => path, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(path => path, StringComparer.Ordinal))
             {
                 try
                 {
                     var prior = JsonConvert.DeserializeObject<AvatarFbxExportReport>(File.ReadAllText(file));
+                    var identities = new List<AvatarFbxSource>();
                     foreach (var source in prior?.sources ?? new List<AvatarFbxSource>())
                     {
+                        if (source == null) continue;
                         string path = ((prior.outputFolder ?? "") + "/" + source.RelativePrefab).Replace('\\', '/');
-                        if (path.StartsWith(folder + "/", StringComparison.Ordinal) && AssetDatabase.LoadAssetAtPath<GameObject>(path) != null)
-                            result.Add(new AvatarFbxSource { Name = source.Name, RelativePrefab = path.Substring(folder.Length + 1) });
+                        if (path.StartsWith(folder + "/", StringComparison.OrdinalIgnoreCase) && AssetDatabase.LoadAssetAtPath<GameObject>(path) != null)
+                            identities.Add(new AvatarFbxSource { Name = source.Name, RelativePrefab = path.Substring(folder.Length + 1) });
                     }
+                    groups.Add(identities);
                 }
                 catch (Exception error) { Debug.LogWarning("Crate Ripper could not read " + file + ": " + error.Message); }
             }
-            foreach (var guid in AssetDatabase.FindAssets("t:Prefab", new[] { folder }))
+            var fallbacks = new List<AvatarFbxSource>();
+            foreach (var path in AssetDatabase.FindAssets("t:Prefab", new[] { folder }).Select(AssetDatabase.GUIDToAssetPath)
+                .OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ThenBy(path => path, StringComparer.Ordinal))
             {
-                string path = AssetDatabase.GUIDToAssetPath(guid);
                 var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
                 if (prefab == null || !prefab.GetComponents<Component>().Any(IsAvatarComponent)) continue;
-                result.Add(new AvatarFbxSource { Name = prefab.name, RelativePrefab = path.Substring(folder.Length + 1) });
+                fallbacks.Add(new AvatarFbxSource { Name = prefab.name, RelativePrefab = path.Substring(folder.Length + 1) });
             }
-            return result;
+            groups.Add(fallbacks);
+            return AvatarFbxSourceIdentity.MergePreferred(groups);
         }
 
         private static bool IsAvatarComponent(Component component)

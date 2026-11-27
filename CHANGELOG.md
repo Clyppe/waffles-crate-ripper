@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1 — 2026-11-26
+
+- Fix Jay and other compiled avatars failing FBX export because their meshes have Read/Write disabled. Enable access on owned export copies without changing the recovered assets.
+- Preserve per-mesh bind poses when eye and accessory meshes have different bindings. Choose common joint frames from weighted bones, ignore unused binding disagreements and report supported mixed bindings instead of rejecting valid rigs.
+- Prevent repeated folder exports from accumulating duplicate avatar identities or replacing a crate title with an internal prefab filename.
+
 ## 1.2.0 — 2026-11-26
 
 - Export identified avatar crates as binary FBX models alongside the recovered Unity assets, with a generic skeleton, skin weights and supported blendshapes.

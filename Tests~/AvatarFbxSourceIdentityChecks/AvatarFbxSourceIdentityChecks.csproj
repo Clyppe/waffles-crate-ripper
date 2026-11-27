@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net6.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings><Nullable>disable</Nullable>
+    <LangVersion>9.0</LangVersion><EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="../../Editor/AvatarFbxSourceIdentity.cs" Link="AvatarFbxSourceIdentity.cs" />
+    <Compile Include="../../Editor/AvatarFbxPlanning.cs" Link="AvatarFbxPlanning.cs" />
+    <Compile Include="../../Editor/SourceCatalog.cs" Link="SourceCatalog.cs" />
+    <Compile Include="../../Editor/LongPathIO.cs" Link="LongPathIO.cs" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
+</Project>

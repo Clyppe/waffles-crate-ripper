@@ -11,7 +11,7 @@ Unity **2021.3 or newer**, Windows x64. The Marrow SDK is recommended for reconn
 3. Paste:
 
    ```text
-   https://github.com/Clyppe/waffles-crate-ripper.git#v1.2.0
+   https://github.com/Clyppe/waffles-crate-ripper.git#v1.2.1
    ```
 
 4. Open **Tools â†’ Waffles â†’ Crate Ripper**.
@@ -43,11 +43,11 @@ Large file work runs in the background. **Cancel operation** stops extraction. J
 
 **Export avatar rig as FBX** is enabled by default. Ripping an AvatarCrate also creates a binary FBX in `Assets/Ripped Crates/<avatar name>/FBX/<avatar name>.fbx`. Whole-mod extraction exports the identified AvatarCrate roots without treating dependency props or NPC prefabs as avatars.
 
-The file contains an editable generic skeleton, skinned meshes, bone weights, UVs and supported blendshapes. Export uses a separate script-free copy restored to its bind pose. All LOD/inactive mesh parts are included. The recovered Unity prefab is retained; animation clips, SDK behaviors and Unity shader implementations remain in the normal recovered assets rather than being converted into FBX features. Textures stay in their recovered folders.
+The file contains an editable generic skeleton, skinned meshes, bone weights, UVs and supported blendshapes. Export uses a separate script-free copy restored to a shared joint frame while retaining every mesh's own bind poses. Compiled meshes with Read/Write disabled are made readable only on owned export copies. All LOD/inactive mesh parts are included. The recovered Unity prefab is retained; animation clips, SDK behaviors and Unity shader implementations remain in the normal recovered assets rather than being converted into FBX features. Textures stay in their recovered folders.
 
 For earlier imports, set **Output folder** and click **Export FBX rigs from recovered avatars**. This uses saved crate identities or installed SDK Avatar components. If the SDK is unavailable, select the exact recovered avatar prefab in the Project window and use **Assets → Waffles → Export selected prefab rig to FBX**.
 
-Existing FBX files are preserved; another export receives a numbered filename. `avatar-fbx-report.json` lists completed files and per-avatar failures. Missing bones, inconsistent bind poses and non-representable rig transforms are reported instead of being silently exported as an unrigged model. Reflected joint transforms are also refused because the official exporter loses their negative scale and distorts the skin. Unity's exporter can merge exactly coincident vertices: differing weights or blendshape position deltas at those positions are reported as fidelity warnings.
+Existing FBX files are preserved; another export receives a numbered filename. `avatar-fbx-report.json` lists completed files and per-avatar failures. Mixed eye/accessory bind frames are preserved in the individual FBX skin clusters and reported. Missing bones, invalid bind arrays and non-representable rig transforms are rejected instead of being silently exported as an unrigged model. Reflected joint transforms are also refused because the official exporter loses their negative scale and distorts the skin. Unity's exporter can merge exactly coincident vertices: differing weights or blendshape position deltas at those positions are reported as fidelity warnings.
 
 The package pins Unity's FBX Exporter **5.1.6**, which supports Unity 2020.3 and newer. See its [exported attributes and limitations](https://docs.unity3d.com/Packages/com.unity.formats.fbx@5.1/manual/features-behaviors-exported-attributes.html) for format constraints.
 
