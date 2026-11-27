@@ -60,12 +60,17 @@ namespace Waffles.CrateRipper
 
         // Exact-name reconnection and conservative visual approximations share
         // this entry point. It never edits renderers, geometry or object activity.
-        internal static int RepairFolder(string assetFolder)
+        internal static int RepairFolder(string assetFolder, IEnumerable<string> excludedShaderGuids = null)
         {
             assetFolder = (assetFolder ?? "").Replace('\\', '/').TrimEnd('/');
             if (!AssetDatabase.IsValidFolder(assetFolder) || !assetFolder.StartsWith("Assets/", StringComparison.Ordinal))
                 throw new ArgumentException("Choose an existing recovered asset folder inside Assets.");
             var bindings = UnityBindings.Shaders();
+            if (excludedShaderGuids != null)
+            {
+                var excluded = new HashSet<string>(excludedShaderGuids, StringComparer.OrdinalIgnoreCase);
+                foreach (var key in bindings.Where(pair => excluded.Contains(pair.Value.Guid)).Select(pair => pair.Key).ToArray()) bindings.Remove(key);
+            }
             var notes = new List<string>();
             int repaired = 0;
             foreach (var guid in AssetDatabase.FindAssets("t:Material", new[] { assetFolder }))
@@ -109,6 +114,7 @@ namespace Waffles.CrateRipper
                 if (string.IsNullOrEmpty(material.GetTag(OriginalTag, false, ""))) material.SetOverrideTag(OriginalTag, original);
                 if (kind != MaterialFallbackKind.None) ApplyFallback(material, snapshot, kind);
                 EditorUtility.SetDirty(material);
+                AssetDatabase.SaveAssetIfDirty(material);
                 repaired++;
                 notes.Add(path + ": " + original + " -> " + target.name + (kind == MaterialFallbackKind.None ? " (exact/compatible shader reconnection)" : " (visual approximation: " + kind + ")"));
                 if (kind != MaterialFallbackKind.None)
@@ -127,7 +133,6 @@ namespace Waffles.CrateRipper
                 }
                 finally { if (rollback != null) UnityEngine.Object.DestroyImmediate(rollback); }
             }
-            AssetDatabase.SaveAssets();
             notes.Insert(0, DateTime.UtcNow.ToString("O") + ": repaired " + repaired + " material shaders.");
             var reportPath = Path.Combine(Directory.GetParent(Application.dataPath).FullName, assetFolder, "shader-repair-report.txt");
             if (File.Exists(reportPath)) notes.Insert(0, File.ReadAllText(reportPath));

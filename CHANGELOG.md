@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0 — 2026-11-27
+
+- Add a prefab repair action in the main window and Project context menu, gathering the prefab's recursive asset dependencies into a new `Assets/FIXED PREFABS/<name>` folder.
+- Reconnect identifiable installed scripts, preserve settings and nested prefab links, remap copied assets to fresh GUIDs, and retain source code as text without changing the original assets.
+- Convert binary Unity assets on private copies, keep custom shader source/includes and Shader Graph references together, and report missing scripts or assets that cannot be recovered.
+
 ## 1.2.1 — 2026-11-26
 
 - Fix Jay and other compiled avatars failing FBX export because their meshes have Read/Write disabled. Enable access on owned export copies without changing the recovered assets.

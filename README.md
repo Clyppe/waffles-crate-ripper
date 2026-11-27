@@ -11,7 +11,7 @@ Unity **2021.3 or newer**, Windows x64. The Marrow SDK is recommended for reconn
 3. Paste:
 
    ```text
-   https://github.com/Clyppe/waffles-crate-ripper.git#v1.2.1
+   https://github.com/Clyppe/waffles-crate-ripper.git#v1.3.0
    ```
 
 4. Open **Tools â†’ Waffles â†’ Crate Ripper**.
@@ -66,6 +66,12 @@ For an existing import, choose its recovered folder as **Output folder**, then c
 Save edits to open scenes before repairing an existing import. Completed static-batch repairs are recorded in `static-mesh-repair-report.json` and saved to the recovered scenes/prefabs. Moving a lightmapped object still requires rebaking lighting for its new position.
 
 ## Prefab and script repair
+
+To fix a prefab already in your project, drag its saved `.prefab` asset into **Fix an existing prefab**, then click **Fix prefab and gather assets**. You can also right-click the prefab in the Project window and choose **Waffles → Fix Prefab and Gather Assets**. This needs no AssetRipper download.
+
+The repaired copy is created in **`Assets/FIXED PREFABS/<prefab name>`**, together with its referenced meshes, materials, textures, nested prefabs, animation, audio and other available dependencies. Existing output receives a numbered folder; original assets are unchanged. Project-owned shader source and includes remain with the copied materials. Binary Unity assets are converted to text using private copies so their references can be remapped safely. `prefab-fix-report.json` identifies the repaired root and any unresolved dependencies.
+
+Installed scripts and SDKs remain project dependencies; recovered code is retained as inert text. Missing components are reconnected only when their type can be identified and a matching script is installed. Missing code or asset files cannot be invented. A result with unresolved entries needs review before packing.
 
 Every recovered prefab and scene is scanned. Identifiable MonoScript references are matched by **full type name** to components already installed in Unity, including Marrow and extended SDK components. Both the script GUID and local file ID are restored, preserving the component's serialized settings. Matching uses actual Unity MonoScript assets, including scripts imported from DLLs.
 

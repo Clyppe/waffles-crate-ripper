@@ -34,6 +34,7 @@ namespace Waffles.CrateRipper
         [SerializeField] private List<string> pendingAdditionalRoots = new List<string>();
         [SerializeField] private List<string> pendingWarnings = new List<string>();
         [SerializeField] private bool browsingWarehouse = true;
+        [SerializeField] private GameObject prefabToFix;
         private string warehouseState;
         private double nextWarehousePoll;
         private Vector2 scroll;
@@ -120,6 +121,24 @@ namespace Waffles.CrateRipper
             EditorGUILayout.HelpBox("Pick a spawnable, avatar or map crate, or extract an entire mod. Maps keep editable scenes; avatars keep their rig, meshes and referenced assets in a named folder.", MessageType.Info);
             using (new EditorGUI.DisabledScope(busy))
             {
+                EditorGUILayout.LabelField("Fix an existing prefab", EditorStyles.boldLabel);
+                prefabToFix = (GameObject)EditorGUILayout.ObjectField("Prefab", prefabToFix, typeof(GameObject), false);
+                EditorGUILayout.HelpBox("Creates a repaired copy and gathers its referenced assets in Assets/FIXED PREFABS. Your original stays unchanged. Matching scripts and SDKs must be installed to reconnect missing components.", MessageType.None);
+                using (new EditorGUI.DisabledScope(!PrefabRepair.IsPrefab(prefabToFix)))
+                    if (GUILayout.Button("Fix prefab and gather assets"))
+                    {
+                        var chosen = prefabToFix;
+                        Run(async token => {
+                            SetStatus("Gathering prefab assets and reconnecting installed scripts...");
+                            await Task.Yield();
+                            var result = PrefabRepair.Fix(chosen, token);
+                            lastOutput = result.outputFolder;
+                            Selection.activeObject = AssetDatabase.LoadAssetAtPath<GameObject>(result.prefabPath);
+                            EditorGUIUtility.PingObject(Selection.activeObject);
+                            SetStatus("Fixed prefab in " + result.outputFolder + ". " + result.warnings.Count + " items need review; see prefab-fix-report.json.");
+                        });
+                    }
+                EditorGUILayout.Space();
                 EditorGUILayout.LabelField("Source", EditorStyles.boldLabel);
                 EditorGUILayout.BeginHorizontal();
                 if (GUILayout.Button("Load mod ZIP"))
@@ -219,6 +238,7 @@ namespace Waffles.CrateRipper
                 if (GUILayout.Button("Open repair report"))
                 {
                     var path = Path.Combine(ProjectRoot, lastOutput, "map-repair-summary.json");
+                    if (File.Exists(Path.Combine(ProjectRoot, lastOutput, "prefab-fix-report.json"))) path = Path.Combine(ProjectRoot, lastOutput, "prefab-fix-report.json");
                     if (!File.Exists(path)) path = Path.Combine(ProjectRoot, lastOutput, "recovery-report.json");
                     if (File.Exists(path)) EditorUtility.RevealInFinder(path);
                 }

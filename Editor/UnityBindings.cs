@@ -66,7 +66,7 @@ namespace Waffles.CrateRipper
             return result;
         }
 
-        private static string PhysicalAssetPath(string path)
+        internal static string PhysicalAssetPath(string path)
         {
             var source = Path.Combine(Directory.GetParent(Application.dataPath).FullName, path);
             if (path.StartsWith("Packages/", StringComparison.Ordinal))
