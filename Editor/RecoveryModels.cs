@@ -29,6 +29,7 @@ namespace Waffles.CrateRipper
         public int recoveredMaterials;
         public List<string> warnings = new List<string>();
         public List<string> missingScripts = new List<string>();
+        public List<string> recoveredScriptIdentities = new List<string>();
         public List<string> prefabs = new List<string>();
         public List<string> scenes = new List<string>();
         public List<string> avatarFbxFiles = new List<string>();

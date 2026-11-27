@@ -98,6 +98,22 @@ namespace Waffles.CrateRipper
             var scriptTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var asset in assets.Where(a => a.IsCode && !string.IsNullOrEmpty(a.Guid) && !string.IsNullOrEmpty(a.ScriptType)))
                 scriptTypes[asset.Guid] = asset.ScriptType;
+            var exactScriptTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var compiledScriptGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var asset in assets.Where(a => !string.IsNullOrEmpty(a.Guid) && Path.GetExtension(a.Relative).Equals(".dll", StringComparison.OrdinalIgnoreCase)))
+            {
+                cancellation.ThrowIfCancellationRequested();
+                compiledScriptGuids.Add(asset.Guid);
+                try
+                {
+                    foreach (var pair in CompiledScriptIdentity.Read(asset.FullPath, asset.Guid)) exactScriptTypes[pair.Key] = pair.Value;
+                }
+                catch (Exception error)
+                {
+                    AddUnique(report.warnings, "Could not read compiled MonoScript identities from " + asset.Relative + ": " +
+                        (error.InnerException ?? error).Message + ". Unidentified references remain unresolved; exported code was not executed.");
+                }
+            }
             // Component identifiers are more useful than filenames when source export
             // is absent, and allow recovery of external MonoScripts referenced by a crate.
             foreach (var asset in assets.Where(a => a.Text != null && IsYaml(a.Text.Value)))
@@ -109,8 +125,17 @@ namespace Waffles.CrateRipper
                     var identifier = ClassIdentifier.Match(block);
                     if (!script.Success || !identifier.Success) continue;
                     var guid = GuidField.Match(script.Value);
+                    var fileId = FileIdField.Match(script.Value);
                     var type = NormalizeTypeIdentifier(identifier.Groups[1].Value);
-                    if (!guid.Success || type.Length == 0) continue;
+                    if (!guid.Success || !fileId.Success || type.Length == 0) continue;
+                    string reference = CompiledScriptIdentity.Key(guid.Groups[1].Value, long.Parse(fileId.Groups[1].Value, CultureInfo.InvariantCulture));
+                    string exactPrevious;
+                    if (exactScriptTypes.TryGetValue(reference, out exactPrevious) && exactPrevious != type)
+                        throw new InvalidDataException("Conflicting script identities for reference " + reference + ": " + exactPrevious + " and " + type);
+                    exactScriptTypes[reference] = type;
+                    // A compiled DLL owns many distinct MonoScript objects.
+                    // Its GUID alone never identifies one component type.
+                    if (fileId.Groups[1].Value != "11500000" || compiledScriptGuids.Contains(guid.Groups[1].Value)) continue;
                     string previous;
                     if (scriptTypes.TryGetValue(guid.Groups[1].Value, out previous) && !string.Equals(previous, type, StringComparison.Ordinal))
                         throw new InvalidDataException("Conflicting script identities for GUID " + guid.Groups[1].Value + ": " + previous + " and " + type);
@@ -119,17 +144,23 @@ namespace Waffles.CrateRipper
             }
 
             var chosen = SelectAssets(assets, byPath, byGuid, selectedPrefabRelativePath, wholeMod, report, cancellation, additionalSelectedAssetPaths);
-            RecoverPolicyTypeIdentities(chosen.ToList(), scriptTypes, report, cancellation);
-            ReportSpawnPolicies(chosen, byGuid, scriptTypes, report, cancellation);
+            RecoverPolicyTypeIdentities(chosen.ToList(), scriptTypes, report, cancellation, compiledScriptGuids);
+            ReportSpawnPolicies(chosen, byGuid, scriptTypes, report, cancellation, exactScriptTypes);
             var sourceFolder = ReservedFolder("_RecoveredSource", assets);
             var quarantineFolder = ReservedFolder("_QuarantinedAssets", assets);
             var freshGuids = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var shaderBindings = new Dictionary<string, ShaderBinding>(StringComparer.OrdinalIgnoreCase);
             var scriptBindings = new Dictionary<string, ScriptBinding>(StringComparer.OrdinalIgnoreCase);
+            var exactScriptBindings = new Dictionary<string, ScriptBinding>(StringComparer.OrdinalIgnoreCase);
             foreach (var pair in scriptTypes)
             {
                 ScriptBinding binding;
                 if (scriptIndex.TryGetValue(pair.Value, out binding)) scriptBindings[pair.Key] = binding;
+            }
+            foreach (var pair in exactScriptTypes)
+            {
+                ScriptBinding binding;
+                if (scriptIndex.TryGetValue(pair.Value, out binding)) exactScriptBindings[pair.Key] = binding;
             }
             foreach (var asset in chosen)
             {
@@ -191,9 +222,9 @@ namespace Waffles.CrateRipper
                         var value = asset.Text.Value;
                         if (IsYaml(value))
                         {
-                            value = RepairScriptReferences(value, asset.Relative, scriptTypes, scriptIndex, report);
+                            value = RepairScriptReferences(value, asset.Relative, scriptTypes, scriptIndex, report, exactScriptTypes);
                             value = RepairShaderReferences(value, shaderBindings);
-                            value = RewriteGuids(value, freshGuids, shaderBindings, scriptBindings);
+                            value = RewriteGuids(value, freshGuids, shaderBindings, scriptBindings, exactScriptBindings);
                         }
                         WriteText(target, value, asset.Text.Encoding);
                         report.copiedFiles++;
@@ -206,7 +237,7 @@ namespace Waffles.CrateRipper
                     string newGuid;
                     if (asset.Meta != null)
                     {
-                        var value = RewriteGuids(asset.Meta.Value, freshGuids, shaderBindings, scriptBindings);
+                        var value = RewriteGuids(asset.Meta.Value, freshGuids, shaderBindings, scriptBindings, exactScriptBindings);
                         WriteText(target + ".meta", value, asset.Meta.Encoding);
                     }
                     else if (!asset.IsFolder)
@@ -223,6 +254,7 @@ namespace Waffles.CrateRipper
                 }
 
                 report.missingScripts.Sort(StringComparer.Ordinal);
+                report.recoveredScriptIdentities.Sort(StringComparer.Ordinal);
                 report.missingAssetReferences.Sort(StringComparer.Ordinal);
                 report.spawnPolicies.Sort(StringComparer.Ordinal);
                 report.missingSpawnPolicies.Sort(StringComparer.Ordinal);
@@ -321,7 +353,7 @@ namespace Waffles.CrateRipper
         }
 
         private static void RecoverPolicyTypeIdentities(List<SourceAsset> assets, Dictionary<string, string> types,
-            RecoveryReport report, CancellationToken cancellation)
+            RecoveryReport report, CancellationToken cancellation, HashSet<string> compiledScriptGuids)
         {
             // A bundle can retain a policy's fields but omit the original MonoScript
             // source/identity. Only the complete, exact SDK data shape is eligible:
@@ -336,7 +368,7 @@ namespace Waffles.CrateRipper
                 {
                     var script = ScriptField.Match(block);
                     var guid = script.Success ? GuidField.Match(script.Value) : Match.Empty;
-                    if (!guid.Success || types.ContainsKey(guid.Groups[1].Value)) continue;
+                    if (!guid.Success || types.ContainsKey(guid.Groups[1].Value) || compiledScriptGuids.Contains(guid.Groups[1].Value)) continue;
                     var type = string.Equals(Path.GetExtension(asset.Relative), ".asset", StringComparison.OrdinalIgnoreCase)
                         ? PolicySchemaType(block) : null;
                     KeyValuePair<string, string> previous;
@@ -381,7 +413,7 @@ namespace Waffles.CrateRipper
         }
 
         private static void ReportSpawnPolicies(HashSet<SourceAsset> chosen, Dictionary<string, SourceAsset> byGuid,
-            Dictionary<string, string> types, RecoveryReport report, CancellationToken cancellation)
+            Dictionary<string, string> types, RecoveryReport report, CancellationToken cancellation, Dictionary<string, string> exactTypes)
         {
             foreach (var asset in chosen)
             {
@@ -390,8 +422,11 @@ namespace Waffles.CrateRipper
                 foreach (Match script in ScriptField.Matches(asset.Text.Value))
                 {
                     var guid = GuidField.Match(script.Value);
+                    var fileId = FileIdField.Match(script.Value);
                     string type;
-                    if (guid.Success && types.TryGetValue(guid.Groups[1].Value, out type) && IsSpawnPolicyType(type))
+                    if (guid.Success && fileId.Success &&
+                        (exactTypes.TryGetValue(CompiledScriptIdentity.Key(guid.Groups[1].Value, long.Parse(fileId.Groups[1].Value, CultureInfo.InvariantCulture)), out type) ||
+                         types.TryGetValue(guid.Groups[1].Value, out type)) && IsSpawnPolicyType(type))
                         AddUnique(report.spawnPolicies, report.outputFolder + "/" + asset.Relative);
                 }
                 foreach (Match reference in Regex.Matches(asset.Text.Value, @"\b(?:policyData|_policyData|spawnPolicyData|_spawnPolicyData)[ \t]*:[ \t]*\{[^{}]*\}"))
@@ -638,7 +673,7 @@ namespace Waffles.CrateRipper
         }
 
         private static string RepairScriptReferences(string text, string relative, Dictionary<string, string> types,
-            Dictionary<string, ScriptBinding> installed, RecoveryReport report)
+            Dictionary<string, ScriptBinding> installed, RecoveryReport report, Dictionary<string, string> exactTypes)
         {
             return ScriptField.Replace(text, match =>
             {
@@ -646,17 +681,19 @@ namespace Waffles.CrateRipper
                 var fileId = FileIdField.Match(match.Value);
                 if (!guid.Success || !fileId.Success || fileId.Groups[1].Value == "0") return match.Value;
                 var originalGuid = guid.Groups[1].Value;
+                var reference = CompiledScriptIdentity.Key(originalGuid, long.Parse(fileId.Groups[1].Value, CultureInfo.InvariantCulture));
                 string name;
                 ScriptBinding binding;
-                if (types.TryGetValue(originalGuid, out name) && installed.TryGetValue(name, out binding))
+                if ((exactTypes.TryGetValue(reference, out name) || types.TryGetValue(originalGuid, out name)) && installed.TryGetValue(name, out binding))
                 {
                     report.repairedScriptReferences++;
+                    if (exactTypes.ContainsKey(reference)) AddUnique(report.recoveredScriptIdentities, reference + " -> " + name);
                     return RewriteObjectReference(match.Value, binding.Guid, binding.FileId);
                 }
                 // An already valid installed reference needs no repair, even when
                 // the export has no C# source or editor class identifier.
                 if (installed.Values.Any(v => string.Equals(v.Guid, originalGuid, StringComparison.OrdinalIgnoreCase) && v.FileId.ToString(CultureInfo.InvariantCulture) == fileId.Groups[1].Value)) return match.Value;
-                AddUnique(report.missingScripts, (name ?? "Unknown MonoScript (GUID " + originalGuid + ")") + " — " + relative);
+                AddUnique(report.missingScripts, (name ?? "Unknown MonoScript (GUID " + originalGuid + ", fileID " + fileId.Groups[1].Value + ")") + " — " + relative);
                 return match.Value;
             });
         }
@@ -679,7 +716,7 @@ namespace Waffles.CrateRipper
         }
 
         private static string RewriteGuids(string value, Dictionary<string, string> remap, Dictionary<string, ShaderBinding> shaders,
-            Dictionary<string, ScriptBinding> scripts)
+            Dictionary<string, ScriptBinding> scripts, Dictionary<string, ScriptBinding> exactScripts)
         {
             // References outside m_Script/m_Shader can also point directly at
             // MonoScript or Shader assets (for example importer external objects).
@@ -689,6 +726,9 @@ namespace Waffles.CrateRipper
                 if (!guid.Success || !FileIdField.IsMatch(match.Value)) return match.Value;
                 ScriptBinding script;
                 ShaderBinding shader;
+                var fileId = FileIdField.Match(match.Value);
+                if (exactScripts.TryGetValue(CompiledScriptIdentity.Key(guid.Groups[1].Value, long.Parse(fileId.Groups[1].Value, CultureInfo.InvariantCulture)), out script))
+                    return RewriteObjectReference(match.Value, script.Guid, script.FileId);
                 if (scripts.TryGetValue(guid.Groups[1].Value, out script)) return RewriteObjectReference(match.Value, script.Guid, script.FileId);
                 if (shaders.TryGetValue(guid.Groups[1].Value, out shader)) return RewriteObjectReference(match.Value, shader.Guid, shader.FileId);
                 return match.Value;

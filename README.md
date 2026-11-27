@@ -11,7 +11,7 @@ Unity **2021.3 or newer**, Windows x64. The Marrow SDK is recommended for reconn
 3. Paste:
 
    ```text
-   https://github.com/Clyppe/waffles-crate-ripper.git#v1.3.0
+   https://github.com/Clyppe/waffles-crate-ripper.git#v1.3.1
    ```
 
 4. Open **Tools â†’ Waffles â†’ Crate Ripper**.
@@ -69,11 +69,15 @@ Save edits to open scenes before repairing an existing import. Completed static-
 
 To fix a prefab already in your project, drag its saved `.prefab` asset into **Fix an existing prefab**, then click **Fix prefab and gather assets**. You can also right-click the prefab in the Project window and choose **Waffles → Fix Prefab and Gather Assets**. This needs no AssetRipper download.
 
+If only the prefab was copied into your project and its meshes, materials or textures are missing, set **Missing assets source** to the complete exported **Assets** folder it came from. The repair follows the prefab's exact asset GUIDs through that folder and gathers only its referenced dependencies. It does not copy the whole game or substitute similarly named assets. The selected folder is also used for the Project context-menu action and project-crate imports. Large dependency indexing/copying runs in the background; complete staged dependencies skip the external index.
+
 The repaired copy is created in **`Assets/FIXED PREFABS/<prefab name>`**, together with its referenced meshes, materials, textures, nested prefabs, animation, audio and other available dependencies. Existing output receives a numbered folder; original assets are unchanged. Project-owned shader source and includes remain with the copied materials. Binary Unity assets are converted to text using private copies so their references can be remapped safely. `prefab-fix-report.json` identifies the repaired root and any unresolved dependencies.
 
 Installed scripts and SDKs remain project dependencies; recovered code is retained as inert text. Missing components are reconnected only when their type can be identified and a matching script is installed. Missing code or asset files cannot be invented. A result with unresolved entries needs review before packing.
 
 Every recovered prefab and scene is scanned. Identifiable MonoScript references are matched by **full type name** to components already installed in Unity, including Marrow and extended SDK components. Both the script GUID and local file ID are restored, preserving the component's serialized settings. Matching uses actual Unity MonoScript assets, including scripts imported from DLLs.
+
+When a prefab uses several MonoScripts from one DLL and has blank class identifiers, the importer reads the original DLL's type metadata and resolves each exact **GUID and local file ID** separately. Matching installed types are reconnected without executing the recovered assembly or compiling a second copy of the SDK. Keep that original DLL in the complete exported source folder so its component identities can be recovered.
 
 When the original MonoSH or Bakery MonoSH MAS shader is unavailable, the importer can reconnect its shared material properties to the installed **SLZ/LitMAS/LitMAS Standard** shader. Textures, UV transforms, colors and scalar values are retained. This is a compatible replacement; the original baked MonoSH/Bakery lighting is not reconstructed, and the report identifies the substitution. Functional exact-name shader matches take precedence.
 

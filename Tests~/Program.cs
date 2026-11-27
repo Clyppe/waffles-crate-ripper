@@ -12,6 +12,8 @@ namespace Waffles.CrateRipper.Tests
             BackendTests.Register(cases);
             RecoveryTests.Register(cases);
             ShaderRecoveryTests.Register(cases);
+            CompiledScriptIdentityTests.Register(cases);
+            PrefabDependencyRecoveryTests.Register(cases);
             int failed = 0;
             foreach (var test in cases)
             {

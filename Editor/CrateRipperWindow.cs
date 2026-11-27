@@ -35,6 +35,7 @@ namespace Waffles.CrateRipper
         [SerializeField] private List<string> pendingWarnings = new List<string>();
         [SerializeField] private bool browsingWarehouse = true;
         [SerializeField] private GameObject prefabToFix;
+        [SerializeField] private string prefabDependencyAssets = "";
         private string warehouseState;
         private double nextWarehousePoll;
         private Vector2 scroll;
@@ -61,6 +62,7 @@ namespace Waffles.CrateRipper
         {
             minSize = new Vector2(630, 540);
             if (string.IsNullOrEmpty(backend)) backend = EditorPrefs.GetString("Waffles.CrateRipper.Backend", "");
+            if (string.IsNullOrEmpty(prefabDependencyAssets)) prefabDependencyAssets = EditorPrefs.GetString(PrefabRepair.DependencySourcePreference, "");
             if (!string.IsNullOrEmpty(exportedAssets) && Directory.Exists(exportedAssets)) RefreshPrefabChoices();
             AssemblyReloadEvents.beforeAssemblyReload += Cancel;
             EditorApplication.update += PollWarehouse;
@@ -123,6 +125,16 @@ namespace Waffles.CrateRipper
             {
                 EditorGUILayout.LabelField("Fix an existing prefab", EditorStyles.boldLabel);
                 prefabToFix = (GameObject)EditorGUILayout.ObjectField("Prefab", prefabToFix, typeof(GameObject), false);
+                EditorGUILayout.BeginHorizontal();
+                var dependencyFolder = EditorGUILayout.TextField("Missing assets source", prefabDependencyAssets);
+                if (dependencyFolder != prefabDependencyAssets) { prefabDependencyAssets = dependencyFolder; EditorPrefs.SetString(PrefabRepair.DependencySourcePreference, dependencyFolder); }
+                if (GUILayout.Button("Browse", GUILayout.Width(65)))
+                {
+                    var folder = EditorUtility.OpenFolderPanel("Select the complete exported Assets folder", prefabDependencyAssets, "");
+                    if (folder.Length > 0) { prefabDependencyAssets = folder; EditorPrefs.SetString(PrefabRepair.DependencySourcePreference, folder); }
+                }
+                EditorGUILayout.EndHorizontal();
+                EditorGUILayout.HelpBox("If this prefab has missing meshes, materials or textures, choose the complete Assets folder it came from. Recovery follows exact asset IDs and includes only referenced dependencies.", MessageType.None);
                 EditorGUILayout.HelpBox("Creates a repaired copy and gathers its referenced assets in Assets/FIXED PREFABS. Your original stays unchanged. Matching scripts and SDKs must be installed to reconnect missing components.", MessageType.None);
                 using (new EditorGUI.DisabledScope(!PrefabRepair.IsPrefab(prefabToFix)))
                     if (GUILayout.Button("Fix prefab and gather assets"))
@@ -131,7 +143,7 @@ namespace Waffles.CrateRipper
                         Run(async token => {
                             SetStatus("Gathering prefab assets and reconnecting installed scripts...");
                             await Task.Yield();
-                            var result = PrefabRepair.Fix(chosen, token);
+                            var result = await PrefabRepair.FixAsync(chosen, token, prefabDependencyAssets);
                             lastOutput = result.outputFolder;
                             Selection.activeObject = AssetDatabase.LoadAssetAtPath<GameObject>(result.prefabPath);
                             EditorGUIUtility.PingObject(Selection.activeObject);
@@ -311,6 +323,13 @@ namespace Waffles.CrateRipper
             {
                 SetStatus("Gathering project crate dependencies...");
                 assets = UnityBindings.StageProjectCrate(crate, job);
+                if (!string.IsNullOrWhiteSpace(prefabDependencyAssets))
+                {
+                    SetStatus("Finding missing project-crate assets in the selected export...");
+                    var dependencySource = prefabDependencyAssets;
+                    var recovered = await Task.Run(() => PrefabDependencyRecovery.Recover(assets, dependencySource, token), token);
+                    importWarnings.AddRange(recovered.warnings);
+                }
                 prefab = crate.LocalPrefabPath;
                 additionalRoots = (crate.AdditionalAssets ?? new List<CrateAssetEntry>()).Select(a => a.LocalAssetPath).Where(p => !string.IsNullOrEmpty(p)).ToList();
             }

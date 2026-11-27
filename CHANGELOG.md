@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.1 — 2026-11-27
+
+- Recover missing prefab dependencies from a selected complete export using exact GUIDs, including recursive meshes, materials, textures, audio and shader includes, without whole-export copying.
+- Reconnect multiple MonoScript types from a shared exported DLL by their individual local IDs and original metadata, including Core Key's Marrow components with blank class identifiers.
+- Index and copy external dependencies in the background, preserve original assets, and retain diagnostics for unavailable dependencies.
+
 ## 1.3.0 — 2026-11-27
 
 - Add a prefab repair action in the main window and Project context menu, gathering the prefab's recursive asset dependencies into a new `Assets/FIXED PREFABS/<name>` folder.

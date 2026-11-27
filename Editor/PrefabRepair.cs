@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using Newtonsoft.Json;
 using UnityEditor;
 using UnityEngine;
@@ -19,6 +20,8 @@ namespace Waffles.CrateRipper
         public string sourcePrefab;
         public string outputFolder;
         public string prefabPath;
+        public string dependencySource;
+        public PrefabDependencyRecoveryReport dependencyRecovery;
         public RecoveryReport recovery;
         public List<string> warnings = new List<string>();
     }
@@ -27,6 +30,7 @@ namespace Waffles.CrateRipper
     public static class PrefabRepair
     {
         public const string OutputRoot = "Assets/FIXED PREFABS";
+        public const string DependencySourcePreference = "Waffles.CrateRipper.PrefabDependencyAssets";
         private static readonly HashSet<string> NativeExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
             ".asset", ".prefab", ".mat", ".anim", ".controller", ".overridecontroller", ".playable",
             ".physicmaterial", ".physicsmaterial2d", ".terrainlayer", ".rendertexture", ".cubemap", ".mesh", ".lighting"
@@ -39,7 +43,30 @@ namespace Waffles.CrateRipper
                 (path.StartsWith("Assets/", StringComparison.Ordinal) || path.StartsWith("Packages/", StringComparison.Ordinal));
         }
 
-        public static PrefabRepairReport Fix(GameObject prefab, CancellationToken cancellation = default(CancellationToken))
+        private sealed class Plan
+        {
+            internal string Source, Stage, Job, Destination, ExternalAssets;
+            internal List<string> Dependencies;
+            internal HashSet<string> OwnedShaderGuids;
+            internal Dictionary<string, ScriptBinding> Scripts;
+            internal Dictionary<string, ShaderBinding> Shaders;
+            internal PrefabDependencyRecoveryReport ExternalRecovery;
+        }
+
+        public static PrefabRepairReport Fix(GameObject prefab, CancellationToken cancellation = default(CancellationToken), string externalAssetsRoot = null)
+        {
+            var plan = Prepare(prefab, cancellation, externalAssetsRoot);
+            return Finish(plan, Recover(plan, cancellation), cancellation);
+        }
+
+        public static async Task<PrefabRepairReport> FixAsync(GameObject prefab, CancellationToken cancellation = default(CancellationToken), string externalAssetsRoot = null)
+        {
+            var plan = Prepare(prefab, cancellation, externalAssetsRoot);
+            var recovered = await Task.Run(() => Recover(plan, cancellation), cancellation);
+            return Finish(plan, recovered, cancellation);
+        }
+
+        private static Plan Prepare(GameObject prefab, CancellationToken cancellation, string externalAssetsRoot)
         {
             if (!IsPrefab(prefab)) throw new ArgumentException("Choose a saved .prefab asset from the Project window.");
             if (EditorApplication.isPlayingOrWillChangePlaymode) throw new InvalidOperationException("Stop Play mode before fixing a prefab.");
@@ -59,14 +86,36 @@ namespace Waffles.CrateRipper
                 .Select(AssetDatabase.AssetPathToGUID), StringComparer.OrdinalIgnoreCase);
             var shaders = UnityBindings.Shaders().Where(pair => !ownedShaderGuids.Contains(pair.Value.Guid))
                 .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
-            var recovery = RecoveryPipeline.Import(stage, destination, source, true, UnityBindings.Scripts(), shaders, cancellation);
-            RewriteShaderIncludes(destination, dependencies);
-            RewriteGraphReferences(stage, destination, dependencies);
+            return new Plan { Source = source, Stage = stage, Job = job, Destination = destination, Dependencies = dependencies,
+                OwnedShaderGuids = ownedShaderGuids, Scripts = UnityBindings.Scripts(), Shaders = shaders,
+                ExternalAssets = externalAssetsRoot ?? EditorPrefs.GetString(DependencySourcePreference, "") };
+        }
+
+        private static RecoveryReport Recover(Plan plan, CancellationToken cancellation)
+        {
+            PrefabDependencyRecoveryReport external = null;
+            if (!string.IsNullOrWhiteSpace(plan.ExternalAssets))
+            {
+                external = PrefabDependencyRecovery.Recover(plan.Stage, plan.ExternalAssets, cancellation);
+                plan.ExternalRecovery = external;
+                plan.Dependencies.AddRange(external.copiedPaths);
+            }
+            var recovery = RecoveryPipeline.Import(plan.Stage, plan.Destination, plan.Source, true, plan.Scripts, plan.Shaders, cancellation);
+            if (external != null) recovery.warnings.AddRange(external.warnings);
+            RewriteShaderIncludes(plan.Destination, plan.Dependencies);
+            RewriteGraphReferences(plan.Stage, plan.Destination, plan.Dependencies);
+            return recovery;
+        }
+
+        private static PrefabRepairReport Finish(Plan plan, RecoveryReport recovery, CancellationToken cancellation)
+        {
+            var destination = plan.Destination;
             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
             cancellation.ThrowIfCancellationRequested();
-            recovery.recoveredMaterials = MaterialShaderRecovery.RepairFolder(destination, ownedShaderGuids);
+            recovery.recoveredMaterials = MaterialShaderRecovery.RepairFolder(destination, plan.OwnedShaderGuids);
             var result = new PrefabRepairReport {
-                sourcePrefab = source, outputFolder = destination, prefabPath = destination + "/" + source, recovery = recovery
+                sourcePrefab = plan.Source, outputFolder = destination, prefabPath = destination + "/" + plan.Source,
+                dependencySource = plan.ExternalAssets, dependencyRecovery = plan.ExternalRecovery, recovery = recovery
             };
             foreach (var path in recovery.prefabs)
             {
@@ -77,6 +126,7 @@ namespace Waffles.CrateRipper
             }
             result.warnings.AddRange(recovery.missingScripts);
             result.warnings.AddRange(recovery.missingAssetReferences);
+            if (plan.ExternalRecovery != null) result.warnings.AddRange(plan.ExternalRecovery.warnings);
             if (recovery.quarantinedFiles.Count > 0)
                 result.warnings.Add("Some unreadable assets were retained in _QuarantinedAssets; see recovery-report.json.");
             if (AssetDatabase.LoadAssetAtPath<GameObject>(result.prefabPath) != null)
@@ -96,7 +146,7 @@ namespace Waffles.CrateRipper
                 if (material != null && (material.shader == null || ShaderUtil.ShaderHasError(material.shader)))
                     result.warnings.Add("Material shader still needs repair: " + path + ". See shader-repair-report.txt.");
             }
-            CleanupCompletedJob(job, result.warnings);
+            CleanupCompletedJob(plan.Job, result.warnings);
             WriteReports(result);
             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
             return result;
@@ -279,11 +329,11 @@ namespace Waffles.CrateRipper
         private static bool CanFixSelected() { return IsPrefab(Selection.activeObject as GameObject); }
 
         [MenuItem("Assets/Waffles/Fix Prefab and Gather Assets")]
-        private static void FixSelected()
+        private static async void FixSelected()
         {
             try
             {
-                var result = Fix(Selection.activeObject as GameObject);
+                var result = await FixAsync(Selection.activeObject as GameObject);
                 Selection.activeObject = AssetDatabase.LoadAssetAtPath<GameObject>(result.prefabPath);
                 EditorGUIUtility.PingObject(Selection.activeObject);
                 Debug.Log("Waffles Crate Ripper: fixed prefab and gathered assets in " + result.outputFolder + ". See prefab-fix-report.json.");
