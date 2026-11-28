@@ -22,7 +22,7 @@ namespace Waffles.CrateRipper
             if (!bindings.TryGetValue(LitMas, out var standard)) return;
             foreach (var name in CompatibleNames)
                 if (!bindings.ContainsKey(name)) bindings[name] = new ShaderBinding {
-                    Name = name, ReplacementName = LitMas, Guid = standard.Guid, FileId = standard.FileId
+                    Name = name, ReplacementName = LitMas, Guid = standard.Guid, FileId = standard.FileId, PropertyTypes = standard.PropertyTypes
                 };
         }
 
@@ -82,15 +82,29 @@ namespace Waffles.CrateRipper
                 try
                 {
                 var originalShader = material.shader;
-                var original = originalShader == null ? "(missing shader)" : originalShader.name;
+                var original = material.GetTag(OriginalTag, false, "");
+                if (string.IsNullOrEmpty(original)) original = originalShader == null ? "(missing shader)" : originalShader.name;
                 bool unusable = IsUnusable(originalShader);
                 // Preserve valid authored shaders, including custom shaders with
                 // the same name as an SDK shader. Fallbacks are for damaged exports.
-                if (!unusable) continue;
+                if (!unusable && (original == originalShader.name || !IsSurfaceFallback(originalShader.name))) continue;
                 var snapshot = Capture(material);
                 Shader target = null;
                 MaterialFallbackKind kind = MaterialFallbackKind.None;
-                if (bindings.TryGetValue(original, out var binding)) target = BoundShader(binding);
+                if (bindings.TryGetValue(original, out var binding))
+                {
+                    var expected = new Dictionary<string, string>(StringComparer.Ordinal);
+                    var sourcePath = originalShader == null || originalShader.name != original ? "" : PhysicalPath(AssetDatabase.GetAssetPath(originalShader));
+                    if (sourcePath.EndsWith(".shader", StringComparison.OrdinalIgnoreCase) && File.Exists(sourcePath))
+                        expected = ShaderSourceRecovery.Properties(File.ReadAllText(sourcePath));
+                    var mismatch = string.IsNullOrEmpty(binding.ReplacementName)
+                        ? ShaderSourceRecovery.IncompatibleProperties(original, expected, binding.PropertyTypes) : new string[0];
+                    if (mismatch.Length == 0) target = BoundShader(binding);
+                    else notes.Add("REJECTED " + path + ": same-name shader " + original + " has missing or incompatible properties: " + string.Join(", ", mismatch) + ".");
+                }
+                // A previous surface approximation can reconnect to an original
+                // implementation installed later. Preserve it until one exists.
+                if (!unusable && (target == null || target == originalShader)) continue;
                 if (target == null || target == originalShader)
                 {
                     bool transparent = snapshot.Number("_Surface", 0) > 0 ||
@@ -103,20 +117,22 @@ namespace Waffles.CrateRipper
                 }
                 if (target == null || target == originalShader || IsUnusable(target))
                 {
-                    notes.Add("UNRESOLVED " + path + ": " + original +
-                        ". No verified compatible shader is available; specialized effects were not guessed.");
+                    notes.Add("UNRESOLVED " + path + ": " + original + ". " + ShaderSourceRecovery.Limitation(original, snapshot.Names));
                     continue;
                 }
                 PreserveOriginal(assetFolder, path, originalShader, original, notes);
                 rollback = new Material(material);
                 Undo.RecordObject(material, "Reconnect recovered material shader");
                 material.shader = target;
-                if (string.IsNullOrEmpty(material.GetTag(OriginalTag, false, ""))) material.SetOverrideTag(OriginalTag, original);
                 if (kind != MaterialFallbackKind.None) ApplyFallback(material, snapshot, kind);
+                else RestoreSerializedInputs(material, rollback);
+                if (string.IsNullOrEmpty(material.GetTag(OriginalTag, false, ""))) material.SetOverrideTag(OriginalTag, original);
                 EditorUtility.SetDirty(material);
                 AssetDatabase.SaveAssetIfDirty(material);
                 repaired++;
-                notes.Add(path + ": " + original + " -> " + target.name + (kind == MaterialFallbackKind.None ? " (exact/compatible shader reconnection)" : " (visual approximation: " + kind + ")"));
+                notes.Add(path + ": " + original + " -> " + target.name + (kind == MaterialFallbackKind.None
+                    ? (!string.IsNullOrEmpty(binding?.ReplacementName) ? " (compatible shader reconnection; saved material inputs preserved)" : " (same-name/property-compatible shader reconnection; saved material inputs preserved)")
+                    : " (visual approximation: " + kind + ")"));
                 if (kind != MaterialFallbackKind.None)
                     notes.Add("Textures, UV scale/offset, normal and supported PBR inputs were mapped. Custom animation, rain/refraction, vertex deformation and original baked lighting are not reconstructed.");
                 else if (binding != null && !string.IsNullOrEmpty(binding.ReplacementName))
@@ -141,14 +157,33 @@ namespace Waffles.CrateRipper
             return repaired;
         }
 
-        private static bool IsUnusable(Shader shader)
+        internal static bool IsUnusable(Shader shader)
         {
             // isSupported alone depends on the current platform/GPU/pipeline;
             // it is not proof that an author's shader needs replacing.
             if (shader == null || shader.name == "Hidden/InternalErrorShader" || ShaderUtil.ShaderHasError(shader)) return true;
             var path = PhysicalPath(AssetDatabase.GetAssetPath(shader));
-            return !string.IsNullOrEmpty(path) && File.Exists(path) &&
-                File.ReadAllText(path).IndexOf("DummyShaderTextExporter", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (string.IsNullOrEmpty(path) || !path.EndsWith(".shader", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return false;
+            var source = File.ReadAllText(path);
+            return ShaderSourceRecovery.IsPlaceholder(source) || ShaderSourceRecovery.IsCompiledDump(source);
+        }
+
+        private static bool IsSurfaceFallback(string name) => name == LitMas ||
+            name == "Universal Render Pipeline/Lit" || name == "Universal Render Pipeline/Lit (PBR Workflow)";
+
+        internal static List<string> UnresolvedMaterials(string assetFolder)
+        {
+            var result = new List<string>();
+            foreach (var guid in AssetDatabase.FindAssets("t:Material", new[] { assetFolder }))
+            {
+                var path = AssetDatabase.GUIDToAssetPath(guid);
+                var material = AssetDatabase.LoadAssetAtPath<Material>(path);
+                if (material == null || !IsUnusable(material.shader)) continue;
+                var name = material.GetTag(OriginalTag, false, "");
+                if (string.IsNullOrEmpty(name)) name = material.shader == null ? "(missing shader)" : material.shader.name;
+                result.Add("UNRESOLVED material shader " + path + ": " + name + ". " + ShaderSourceRecovery.Limitation(name, Capture(material).Names));
+            }
+            return result;
         }
 
         private static string PhysicalPath(string assetPath)
@@ -246,6 +281,23 @@ namespace Waffles.CrateRipper
             foreach (var name in names)
                 if (source.Textures.TryGetValue(name, out var value) && value.Texture != null) return value;
             return null;
+        }
+
+        private static void RestoreSerializedInputs(Material material, Material original)
+        {
+            // Shader assignment can reset render queue or keyword validity.
+            // Copy the serialized fields rather than rebuilding known inputs:
+            // that also preserves orphan values, ints, vector precision, texture
+            // transforms, keyword lists and custom disabled shader passes.
+            var from = new SerializedObject(original);
+            var to = new SerializedObject(material);
+            foreach (var name in new[] { "m_SavedProperties", "m_ValidKeywords", "m_InvalidKeywords", "m_ShaderKeywords",
+                "m_CustomRenderQueue", "stringTagMap", "disabledShaderPasses" })
+            {
+                var input = from.FindProperty(name);
+                if (input != null && to.FindProperty(name) != null) to.CopyFromSerializedProperty(input);
+            }
+            to.ApplyModifiedPropertiesWithoutUndo();
         }
 
         private static bool MapTexture(Material material, string target, Snapshot source, params string[] names)

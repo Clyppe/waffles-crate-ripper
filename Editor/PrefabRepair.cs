@@ -139,13 +139,9 @@ namespace Waffles.CrateRipper
                     result.warnings.Add("External asset still required: " + path + ". Its source is unavailable or this reference needs manual repair.");
                 }
             }
-            foreach (var guid in AssetDatabase.FindAssets("t:Material", new[] { destination }))
-            {
-                var path = AssetDatabase.GUIDToAssetPath(guid);
-                var material = AssetDatabase.LoadAssetAtPath<Material>(path);
-                if (material != null && (material.shader == null || ShaderUtil.ShaderHasError(material.shader)))
-                    result.warnings.Add("Material shader still needs repair: " + path + ". See shader-repair-report.txt.");
-            }
+            var unresolved = MaterialShaderRecovery.UnresolvedMaterials(destination);
+            recovery.unresolvedMaterials = unresolved.Count;
+            result.warnings.AddRange(unresolved);
             CleanupCompletedJob(plan.Job, result.warnings);
             WriteReports(result);
             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);

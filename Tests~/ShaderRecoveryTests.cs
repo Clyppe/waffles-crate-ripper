@@ -12,6 +12,9 @@ namespace Waffles.CrateRipper.Tests
         {
             tests.Add(new KeyValuePair<string, Action>("Compatible shader aliases preserve material data and SDK script repair", CompatibleAliases));
             tests.Add(new KeyValuePair<string, Action>("Unused shader aliases do not generate replacement warnings", UnusedAlias));
+            tests.Add(new KeyValuePair<string, Action>("Authored custom shader source and includes take precedence over installed shaders", AuthoredSourcePrecedence));
+            tests.Add(new KeyValuePair<string, Action>("Custom shader reconnection requires a compatible original property schema", CustomSchema));
+            tests.Add(new KeyValuePair<string, Action>("Dynamic bottle shader contracts reject flat same-name stand-ins", BottleContracts));
         }
 
         private const string PrefabGuid = "11111111111111111111111111111111";
@@ -111,6 +114,74 @@ namespace Waffles.CrateRipper.Tests
                 });
                 Check.True(!report.warnings.Any(warning => warning.Contains("Shader compatibility replacement")), "Only selected, actually used aliases should be reported as replacements.");
             }
+        }
+
+        private static void AuthoredSourcePrecedence()
+        {
+            using (var fixture = new Fixture("authored-shader"))
+            {
+                const string name = "Custom/Original Ink";
+                var source = Build(fixture, name);
+                const string authored = "Shader \"Custom/Original Ink\" {\nProperties { _Ink (\"Ink\", Color) = (1,0,0,1) }\nSubShader { Pass {\nHLSLPROGRAM\n#include \"InkBody.hlsl\"\nENDHLSL\n} } }\n";
+                fixture.Write("export/Assets/Legacy.shader", authored);
+                fixture.Asset("export/Assets/InkBody.hlsl", "66666666666666666666666666666666", "float4 OriginalInk() { return float4(1,0,0,1); }\n");
+                var report = Import(fixture, source, new Dictionary<string, ShaderBinding> {
+                    [name] = new ShaderBinding { Name = name, Guid = TargetShaderGuid, FileId = 4800000 }
+                });
+                var output = fixture.PathFor("project/Assets/Recovered");
+                Check.Equal(0, report.reusedShaders, "Original authoring source must not be replaced by an installed same-name shader.");
+                Check.SameBytes(Path.Combine(source, "Legacy.shader"), Path.Combine(output, "Legacy.shader"), "The original authoring source must stay editable byte for byte.");
+                Check.SameBytes(Path.Combine(source, "InkBody.hlsl"), Path.Combine(output, "InkBody.hlsl"), "Shader includes must remain in the source's relative layout.");
+                var material = File.ReadAllText(Path.Combine(output, "Skin.mat"));
+                var fresh = Regex.Match(File.ReadAllText(Path.Combine(output, "Legacy.shader.meta")), @"(?m)^guid:\s*([a-f0-9]{32})").Groups[1].Value;
+                Check.True(fresh != ShaderGuid && material.Contains("m_Shader: {fileID: 4800000, guid: " + fresh), "The material must reference its freshly imported original source.");
+                Check.True(!report.warnings.Any(w => w.Contains("UNRESOLVED shader")), "Authored source must not be diagnosed as a compiled-only placeholder.");
+            }
+        }
+
+        private static void CustomSchema()
+        {
+            foreach (var mode in new[] { "compatible", "missing", "wrong-type", "wrong-dimension", "unknown-schema" })
+            using (var fixture = new Fixture("custom-schema-" + mode))
+            {
+                const string name = "Custom/Ink Surface";
+                var source = Build(fixture, name);
+                fixture.Write("export/Assets/Legacy.shader", "Shader \"" + name + "\" {\nProperties {\n" +
+                    "// _Comment (\"Not a property\", 2D) = \"white\" {}\n" +
+                    "[MainTexture] _BaseMap (\"https://example.com/texture\", 2D) = \"white\" {}\n" +
+                    "_Color (\"Tint\", Color) = (1,1,1,1)\n_Strength (\"Strength\", Range(0, 1)) = 1\n}\n" +
+                    "//DummyShaderTextExporter\nSubShader { Pass { } } }\n");
+                var properties = new Dictionary<string, string> { ["_BaseMap"] = "Texture2D", ["_Color"] = "Color", ["_Strength"] = "Float" };
+                if (mode == "missing") properties.Remove("_Strength");
+                if (mode == "wrong-type") properties["_BaseMap"] = "Vector";
+                if (mode == "wrong-dimension") properties["_BaseMap"] = "TextureCube";
+                var report = Import(fixture, source, new Dictionary<string, ShaderBinding> {
+                    [name] = new ShaderBinding { Name = name, Guid = TargetShaderGuid, FileId = 123456,
+                        PropertyTypes = mode == "unknown-schema" ? null : properties }
+                });
+                var output = fixture.PathFor("project/Assets/Recovered");
+                bool compatible = mode == "compatible";
+                Check.Equal(compatible ? 1 : 0, report.reusedShaders, "Only a verified property-compatible implementation may reconnect: " + mode);
+                var material = File.ReadAllText(Path.Combine(output, "Skin.mat"));
+                Check.True(material.Contains(KeywordBlock) && material.Contains("m_Scale: {x: 4, y: 2}") && material.Contains("_SSRTemporalMul: 0.7"), "Custom reconnection must preserve saved properties and keyword lists: " + mode);
+                Check.True(compatible ? material.Contains("m_Shader: {fileID: 123456, guid: " + TargetShaderGuid) : File.Exists(Path.Combine(output, "Legacy.shader")), "Unverified implementations must retain their source material/shader reference: " + mode);
+                Check.True(compatible || report.warnings.Any(w => w.Contains("Rejected same-name shader") && w.Contains("incompatible properties")), "Rejected schemas must name the incompatibility: " + mode);
+            }
+        }
+
+        private static void BottleContracts()
+        {
+            var empty = new Dictionary<string, string>();
+            Check.True(ShaderSourceRecovery.IncompatibleProperties("DynamicLiquidBottle/Amber Liquid", empty, empty).Contains("_MotionOrigin"), "A same-name liquid stand-in cannot omit the slosh origin.");
+            Check.True(ShaderSourceRecovery.IncompatibleProperties("DynamicLiquidBottle/Glass", empty, empty).Contains("_WallThickness"), "A same-name glass stand-in cannot omit optical thickness.");
+            var glass = new Dictionary<string, string> {
+                ["_FillLUT"] = "Texture2D", ["_FillLevel"] = "Range", ["_Absorption"] = "Vector",
+                ["_IOR"] = "Float", ["_WallThickness"] = "Float", ["_Imperfections"] = "Texture2D"
+            };
+            Check.Equal(0, ShaderSourceRecovery.IncompatibleProperties("DynamicLiquidBottle/Glass", empty, glass).Length, "A native bottle glass schema supports exact implementation reconnection.");
+            Check.True(ShaderSourceRecovery.IsCompiledDump("Shader \"Original\" { SubShader { Pass { Program \"vp\" { SubProgram \"d3d11\" { } } } } }"), "GPU assembly dumps are not authoring source.");
+            Check.True(!ShaderSourceRecovery.IsCompiledDump("Shader \"Original\" { // Program \"vp\"\nSubShader { Pass { } } }"), "Comment text cannot classify real authoring source as compiled assembly.");
+            Check.True(ShaderSourceRecovery.Limitation("DynamicLiquidBottle/Glass", empty.Keys).Contains("fill lookup"), "Known bottle diagnostics explain the missing implementation and retained LUT.");
         }
     }
 }

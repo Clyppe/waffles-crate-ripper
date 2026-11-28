@@ -14,12 +14,17 @@ namespace Waffles.CrateRipper
             IEnumerable<string> propertyNames, bool explicitlyTransparent)
         {
             if (!unusable) return MaterialFallbackKind.None;
-            var properties = new HashSet<string>(propertyNames, StringComparer.Ordinal);
+            var properties = new HashSet<string>(propertyNames ?? new string[0], StringComparer.Ordinal);
             var name = (shaderName ?? "").ToLowerInvariant();
             // Unity resolves a lost shader reference to this built-in error
             // shader. Saved conventional material inputs still remain usable.
             if (name == "hidden/internalerrorshader") name = "";
-            foreach (var specialized in new[] { "sky", "water", "particle", "terrain", "grass", "decal", "tvcam", "video", "screen", "hidden/", "ui/", "dissolve", "hologram", "portal", "distort", "refract", "hair", "skin", "fur", "trail", "cloud", "volumetric", "outline" })
+            // Saved orphan PBR fields do not make liquid volume / optical glass
+            // effects into ordinary surface materials, even after their name is
+            // lost. Their lookup data and optical properties must stay intact.
+            if ((properties.Contains("_FillLUT") && properties.Contains("_FillLevel")) ||
+                (properties.Contains("_Absorption") && properties.Contains("_IOR"))) return MaterialFallbackKind.None;
+            foreach (var specialized in new[] { "sky", "water", "liquid", "slosh", "particle", "terrain", "grass", "decal", "tvcam", "video", "screen", "hidden/", "ui/", "dissolve", "hologram", "portal", "distort", "refract", "hair", "skin", "fur", "trail", "cloud", "volumetric", "outline" })
                 if (name.Contains(specialized)) return MaterialFallbackKind.None;
             bool baseMap = properties.Contains("_BaseMap") || properties.Contains("_MainTex");
             bool foliage = name.Contains("leaves") || name.Contains("leaf") || name.Contains("foliage") || name.Contains("ivy");

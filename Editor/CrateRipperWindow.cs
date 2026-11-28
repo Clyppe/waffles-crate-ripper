@@ -401,6 +401,7 @@ namespace Waffles.CrateRipper
             report.repairedStaticRenderers = rendering.repairedStaticRenderers;
             report.repairedMeshBounds = rendering.repairedMeshBounds;
             report.recoveredMaterials = rendering.recoveredMaterials;
+            report.unresolvedMaterials = rendering.unresolvedMaterials;
             report.warnings.AddRange(rendering.warnings);
             File.WriteAllText(Path.Combine(ProjectRoot, destination, "recovery-report.json"),
                 Newtonsoft.Json.JsonConvert.SerializeObject(report, Newtonsoft.Json.Formatting.Indented) + "\n");
@@ -423,6 +424,7 @@ namespace Waffles.CrateRipper
             public int repairedStaticRenderers;
             public int repairedMeshBounds;
             public int recoveredMaterials;
+            public int unresolvedMaterials;
             public List<string> warnings = new List<string>();
         }
 
@@ -437,7 +439,13 @@ namespace Waffles.CrateRipper
             result.repairedMeshBounds = geometry.repairedBounds;
             result.warnings.AddRange(geometry.warnings);
             token.ThrowIfCancellationRequested();
-            if (materials) result.recoveredMaterials = MaterialShaderRecovery.RepairFolder(folder);
+            if (materials)
+            {
+                result.recoveredMaterials = MaterialShaderRecovery.RepairFolder(folder);
+                var unresolved = MaterialShaderRecovery.UnresolvedMaterials(folder);
+                result.unresolvedMaterials = unresolved.Count;
+                result.warnings.AddRange(unresolved);
+            }
             File.WriteAllText(Path.Combine(ProjectRoot, folder, "map-repair-summary.json"),
                 Newtonsoft.Json.JsonConvert.SerializeObject(result, Newtonsoft.Json.Formatting.Indented) + "\n");
             AssetDatabase.Refresh();
@@ -447,7 +455,8 @@ namespace Waffles.CrateRipper
         private static string RepairStatus(RenderingRepairSummary value)
         {
             return "Restored " + value.repairedStaticRenderers + " static renderers, " + value.repairedMeshBounds +
-                " mesh bounds and " + value.recoveredMaterials + " materials.";
+                " mesh bounds and " + value.recoveredMaterials + " materials." +
+                (value.unresolvedMaterials == 0 ? "" : " " + value.unresolvedMaterials + " materials still require shader recovery.");
         }
 
         private static async Task ValidatePrefabs(RecoveryReport report, CancellationToken token)

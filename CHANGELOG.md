@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Prefer recoverable authored custom shader source and includes over installed replacements; verify property types and texture dimensions before reconnecting same-name placeholder shaders.
+- Preserve complete serialized material inputs, orphan properties, keywords, render queue and disabled shader passes during shader reconnection.
+- Protect DynamicLiquidBottle liquid/glass, fill lookup and optical absorption effects from generic PBR fallbacks, with explicit diagnostics when their original implementation is unavailable.
+
 ## 1.3.1 — 2026-11-27
 
 - Recover missing prefab dependencies from a selected complete export using exact GUIDs, including recursive meshes, materials, textures, audio and shader includes, without whole-export copying.

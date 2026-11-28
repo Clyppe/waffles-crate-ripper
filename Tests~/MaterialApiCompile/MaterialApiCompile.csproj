@@ -8,6 +8,7 @@
     <Compile Include="BindingsBoundary.cs" />
     <Compile Include="../../Editor/MaterialShaderRecovery.cs" Link="MaterialShaderRecovery.cs" />
     <Compile Include="../../Editor/MaterialFallbackPolicy.cs" Link="MaterialFallbackPolicy.cs" />
+    <Compile Include="../../Editor/ShaderSourceRecovery.cs" Link="ShaderSourceRecovery.cs" />
     <Compile Include="../../Editor/RecoveryModels.cs" Link="RecoveryModels.cs" />
     <Compile Include="../../Editor/LongPathIO.cs" Link="LongPathIO.cs" />
     <Reference Include="UnityEditor.CoreModule"><HintPath>$(UnityManaged)\UnityEngine\UnityEditor.CoreModule.dll</HintPath><Private>false</Private></Reference>

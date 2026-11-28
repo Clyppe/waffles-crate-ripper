@@ -17,6 +17,10 @@ namespace Waffles.CrateRipper
         public string ReplacementName;
         public string Guid;
         public long FileId;
+        // Actual compiled property schema, captured from the installed Shader.
+        // A matching name alone must not reconnect a custom shader to a flat
+        // stand-in that omits its original inputs.
+        public Dictionary<string, string> PropertyTypes;
     }
 
     public sealed class RecoveryReport
@@ -27,6 +31,7 @@ namespace Waffles.CrateRipper
         public int repairedStaticRenderers;
         public int repairedMeshBounds;
         public int recoveredMaterials;
+        public int unresolvedMaterials;
         public List<string> warnings = new List<string>();
         public List<string> missingScripts = new List<string>();
         public List<string> recoveredScriptIdentities = new List<string>();

@@ -245,7 +245,8 @@ namespace Waffles.CrateRipper.Tests
         private static Dictionary<string, ShaderBinding> Shaders()
         {
             return new Dictionary<string, ShaderBinding> {
-                ["Fixture/Skin"] = new ShaderBinding { Name = "Fixture/Skin", Guid = InstalledShaderGuid, FileId = 876543 }
+                ["Fixture/Skin"] = new ShaderBinding { Name = "Fixture/Skin", Guid = InstalledShaderGuid, FileId = 876543,
+                    PropertyTypes = new Dictionary<string, string> { ["_MainTex"] = "Texture2D" } }
             };
         }
 
@@ -312,6 +313,10 @@ namespace Waffles.CrateRipper.Tests
             using (var fixture = new Fixture("recovery-scripts"))
             {
                 var source = BuildAssets(fixture);
+                // This case exercises placeholder replacement. Authored shader
+                // source has its own preservation-first regression.
+                var exportedShader = Directory.GetFiles(source, "*.shader", SearchOption.AllDirectories).Single();
+                File.AppendAllText(exportedShader, "\n//DummyShaderTextExporter\n");
                 var report = ImportInProject(fixture, source, "Assets/Fixture Crate", "Prefabs/Fixture Crate.prefab", false, Scripts(), Shaders());
                 var output = ImportedRoot(fixture, "Fixture Crate");
                 var prefab = File.ReadAllText(OnlyAsset(output, "Fixture Crate.prefab"));

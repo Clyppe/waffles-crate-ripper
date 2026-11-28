@@ -41,13 +41,7 @@ namespace Waffles.CrateRipper
             {
                 var path = AssetDatabase.GUIDToAssetPath(guid);
                 var shader = AssetDatabase.LoadAssetAtPath<Shader>(path);
-                if (shader == null || ShaderUtil.ShaderHasError(shader)) continue;
-                var physical = PhysicalAssetPath(path);
-                if (File.Exists(physical))
-                {
-                    var source = File.ReadAllText(physical);
-                    if (source.IndexOf("DummyShaderTextExporter", StringComparison.OrdinalIgnoreCase) >= 0) continue;
-                }
+                if (MaterialShaderRecovery.IsUnusable(shader)) continue;
                 int priority = path.StartsWith("Packages/", StringComparison.Ordinal) ? 0 : 1;
                 if (priorities.TryGetValue(shader.name, out var previous))
                 {
@@ -57,7 +51,14 @@ namespace Waffles.CrateRipper
                 }
                 if (AssetDatabase.TryGetGUIDAndLocalFileIdentifier(shader, out string actualGuid, out long fileId))
                 {
-                    result[shader.name] = new ShaderBinding { Name = shader.name, Guid = actualGuid, FileId = fileId };
+                    var properties = new Dictionary<string, string>(StringComparer.Ordinal);
+                    for (int i = 0; i < shader.GetPropertyCount(); i++)
+                    {
+                        var type = shader.GetPropertyType(i).ToString();
+                        if (type == "Texture") type = shader.GetPropertyTextureDimension(i).ToString();
+                        properties[shader.GetPropertyName(i)] = ShaderSourceRecovery.PropertyType(type);
+                    }
+                    result[shader.name] = new ShaderBinding { Name = shader.name, Guid = actualGuid, FileId = fileId, PropertyTypes = properties };
                     priorities[shader.name] = priority;
                 }
             }

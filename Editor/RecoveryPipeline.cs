@@ -57,6 +57,8 @@ namespace Waffles.CrateRipper
             public TextData Meta;
             public string ScriptType;
             public string ShaderName;
+            public bool HasShaderSource;
+            public Dictionary<string, string> ShaderProperties;
             public bool IsCode;
             public bool IsBinarySerialized;
             public bool IsFolder;
@@ -166,7 +168,8 @@ namespace Waffles.CrateRipper
             {
                 cancellation.ThrowIfCancellationRequested();
                 ShaderBinding shader;
-                if (!string.IsNullOrEmpty(asset.ShaderName) && !string.IsNullOrEmpty(asset.Guid) && shaderIndex.TryGetValue(asset.ShaderName, out shader))
+                if (!asset.HasShaderSource && !string.IsNullOrEmpty(asset.ShaderName) && !string.IsNullOrEmpty(asset.Guid) &&
+                    shaderIndex.TryGetValue(asset.ShaderName, out shader) && CanReuseShader(asset, shader, report))
                 {
                     shaderBindings[asset.Guid] = shader;
                     report.reusedShaders++;
@@ -249,8 +252,9 @@ namespace Waffles.CrateRipper
                         report.prefabs.Add(report.outputFolder + "/" + asset.Relative);
                     if (string.Equals(Path.GetExtension(asset.Relative), ".unity", StringComparison.OrdinalIgnoreCase))
                         report.scenes.Add(report.outputFolder + "/" + asset.Relative);
-                    if (!string.IsNullOrEmpty(asset.ShaderName))
-                        AddUnique(report.warnings, "Exported shader retained: " + asset.ShaderName + ". Compiled shaders do not contain their original authoring source; an AssetRipper placeholder may need replacement.");
+                    if (!string.IsNullOrEmpty(asset.ShaderName) && !asset.HasShaderSource)
+                        AddUnique(report.warnings, "UNRESOLVED shader " + asset.ShaderName + " (" + asset.Relative + "). " +
+                            ShaderSourceRecovery.Limitation(asset.ShaderName, asset.ShaderProperties.Keys));
                 }
 
                 report.missingScripts.Sort(StringComparer.Ordinal);
@@ -322,6 +326,8 @@ namespace Waffles.CrateRipper
                 {
                     var match = ShaderName.Match(text.Value);
                     if (match.Success) asset.ShaderName = match.Groups[1].Value;
+                    asset.HasShaderSource = ShaderSourceRecovery.HasAuthoringSource(text.Value);
+                    asset.ShaderProperties = ShaderSourceRecovery.Properties(text.Value);
                 }
                 result.Add(asset);
             }
@@ -645,6 +651,19 @@ namespace Waffles.CrateRipper
             return result;
         }
 
+        private static bool CanReuseShader(SourceAsset asset, ShaderBinding binding, RecoveryReport report)
+        {
+            // Compatible aliases are explicit policies with their own disclosed
+            // limitations. Exact custom reconnection also verifies the exported
+            // property schema, including texture/vector/number types.
+            if (!string.IsNullOrEmpty(binding.ReplacementName)) return true;
+            var mismatch = ShaderSourceRecovery.IncompatibleProperties(asset.ShaderName, asset.ShaderProperties, binding.PropertyTypes);
+            if (mismatch.Length == 0) return true;
+            AddUnique(report.warnings, "Rejected same-name shader " + asset.ShaderName + ": installed implementation has missing or incompatible properties: " +
+                string.Join(", ", mismatch) + ". Original exported shader and all material inputs were retained.");
+            return false;
+        }
+
         private static void ReportMissingAssetReferences(HashSet<SourceAsset> chosen, Dictionary<string, SourceAsset> byGuid,
             Dictionary<string, string> scriptTypes, Dictionary<string, ScriptBinding> scripts, Dictionary<string, ShaderBinding> shaders,
             RecoveryReport report, CancellationToken cancellation)
@@ -906,7 +925,7 @@ namespace Waffles.CrateRipper
                 "Recovered C#, managed assemblies, native libraries and assembly definitions are stored as .txt files in " + sourceFolder + ". They are reference material, not working implementations. Install the matching SDK or original dependency to resolve missing components. No replacement behaviour is invented.\n\n" +
                 "Spawn policies retain their original pooling and VFX settings. Missing script identities can be recovered only from the complete SDK policy field schema; unknown custom fields remain unresolved. See spawnPolicies, missingSpawnPolicies and missingScripts in recovery-report.json. A missing dependency is reported rather than replaced with invented policy defaults.\n\n" +
                 "Binary serialized Unity assets and bundles are preserved in " + quarantineFolder + " rather than imported with corrupt GUID references. Export them as Unity YAML with AssetRipper before retrying. Image, mesh interchange, audio and binary resource payloads remain in their original export formats.\n\n" +
-                "A compiled shader cannot supply its original source. Exact-name installed shaders are reused; other exported shader files may be placeholders that require the original source.\n";
+                "Authored shader source and includes take precedence over installed replacements. Placeholder/compiled exports can reconnect to a same-name implementation with a compatible property schema. Compiled GPU programs cannot supply the original editable shader source; unresolved effects and retained material inputs are listed in the reports.\n";
         }
     }
 }

@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('MapAvatar', 'StaticMesh')]
+    [ValidateSet('MapAvatar', 'StaticMesh', 'Shader')]
     [string]$Test = 'MapAvatar',
     [string]$UnityEditor = 'C:/Program Files/Unity/Hub/Editor/2021.3.16f1/Editor/Unity.exe'
 )
@@ -11,8 +11,8 @@ New-Item -ItemType Directory -Path $editorFolder, (Join-Path $testProject 'Packa
 $manifest = @{ dependencies = @{ 'com.clyppe.crate-ripper' = ('file:' + $repoRoot.Replace('\', '/')) } }
 $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $testProject 'Packages/manifest.json') -Encoding UTF8
 Set-Content -LiteralPath (Join-Path $testProject 'ProjectSettings/ProjectVersion.txt') -Value 'm_EditorVersion: 2021.3.16f1' -Encoding UTF8
-$testClass = if ($Test -eq 'MapAvatar') { 'MapAvatarRecoveryRegression' } else { 'StaticMeshNativeRegression' }
-$marker = if ($Test -eq 'MapAvatar') { 'WAFFLES_MAP_AVATAR_REGRESSION_OK' } else { 'WAFFLES_STATIC_NATIVE_OK' }
+$testClass = switch ($Test) { 'MapAvatar' { 'MapAvatarRecoveryRegression' } 'StaticMesh' { 'StaticMeshNativeRegression' } 'Shader' { 'ShaderRecoveryNativeRegression' } }
+$marker = switch ($Test) { 'MapAvatar' { 'WAFFLES_MAP_AVATAR_REGRESSION_OK' } 'StaticMesh' { 'WAFFLES_STATIC_NATIVE_OK' } 'Shader' { 'WAFFLES_SHADER_NATIVE_OK' } }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('Unity/' + $testClass + '.cs')) -Destination $editorFolder
 if ($Test -eq 'MapAvatar') {
     # These test doubles are for an SDK-free disposable project only.

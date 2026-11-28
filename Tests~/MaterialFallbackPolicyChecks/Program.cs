@@ -36,4 +36,9 @@ Check(Choose("Hidden/InternalErrorShader", pbr, unusable: false) == MaterialFall
 foreach (string specialized in new[] { "Custom/Dissolve", "Custom/Hologram", "Custom/Portal", "Custom/Distort", "Custom/Refract", "Custom/Hair", "Custom/Skin", "Custom/Fur", "Custom/Trail", "Custom/Cloud", "Custom/Volumetric", "Custom/Outline" })
     Check(Choose(specialized, pbr) == MaterialFallbackKind.None, "Unknown specialized implementation is not replaced with opaque PBR: " + specialized);
 Check(Choose("OpaquePbr", new[] { "_basemap", "_bumpmap" }) == MaterialFallbackKind.None, "Property names are matched exactly without silently binding unrelated fields");
+Check(Choose("DynamicLiquidBottle/Amber Liquid", pbr) == MaterialFallbackKind.None, "Dynamic liquid is never flattened into PBR because of orphan surface fields");
+Check(Choose("DynamicLiquidBottle/Glass", mas.Concat(new[] { "_Color", "_FillLUT", "_FillLevel" }).ToArray(), transparent: true) == MaterialFallbackKind.None, "Bottle glass fill lookup is never replaced with ordinary transparent glass");
+Check(Choose("Hidden/InternalErrorShader", pbr.Concat(new[] { "_FillLUT", "_FillLevel" }).ToArray()) == MaterialFallbackKind.None, "Lost liquid shader identity is still protected by its saved fill schema");
+Check(Choose("Unknown Optical Surface", pbr.Concat(new[] { "_Absorption", "_IOR" }).ToArray()) == MaterialFallbackKind.None, "Optical absorption/refraction cannot be reconstructed with PBR");
+Check(MaterialFallbackPolicy.Choose("Unknown", true, null, false) == MaterialFallbackKind.None, "Missing property enumeration remains unresolved without throwing");
 Console.WriteLine("PASS " + checks + " source-linked fallback policy checks");

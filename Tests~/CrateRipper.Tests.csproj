@@ -12,6 +12,7 @@
     <Compile Include="../Editor/SourceCatalog.cs" Link="SourceCatalog.cs" />
     <Compile Include="../Editor/RecoveryPipeline.cs" Link="RecoveryPipeline.cs" />
     <Compile Include="../Editor/RecoveryModels.cs" Link="RecoveryModels.cs" Condition="Exists('../Editor/RecoveryModels.cs')" />
+    <Compile Include="../Editor/ShaderSourceRecovery.cs" Link="ShaderSourceRecovery.cs" />
     <Compile Include="../Editor/CompiledScriptIdentity.cs" Link="CompiledScriptIdentity.cs" />
     <Compile Include="../Editor/PrefabDependencyRecovery.cs" Link="PrefabDependencyRecovery.cs" />
     <Compile Include="../Editor/AssetRipperBackend.cs" Link="AssetRipperBackend.cs" />
