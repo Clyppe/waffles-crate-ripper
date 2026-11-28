@@ -11,7 +11,7 @@ Unity **2021.3 or newer**, Windows x64. The Marrow SDK is recommended for reconn
 3. Paste:
 
    ```text
-   https://github.com/Clyppe/waffles-crate-ripper.git#v1.3.1
+   https://github.com/Clyppe/waffles-crate-ripper.git#v1.3.2
    ```
 
 4. Open **Tools â†’ Waffles â†’ Crate Ripper**.
