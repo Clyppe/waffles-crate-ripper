@@ -42,7 +42,9 @@ namespace Waffles.CrateRipper
                 var path = AssetDatabase.GUIDToAssetPath(guid);
                 var shader = AssetDatabase.LoadAssetAtPath<Shader>(path);
                 if (MaterialShaderRecovery.IsUnusable(shader)) continue;
-                int priority = path.StartsWith("Packages/", StringComparison.Ordinal) ? 0 : 1;
+                bool reconstructed = KnownShaderRecovery.IsReconstructed(shader);
+                if (reconstructed && !KnownShaderRecovery.ActiveUniversalPipeline()) continue;
+                int priority = reconstructed ? 2 : path.StartsWith("Packages/", StringComparison.Ordinal) ? 0 : 1;
                 if (priorities.TryGetValue(shader.name, out var previous))
                 {
                     if (priority > previous) continue;
@@ -58,7 +60,7 @@ namespace Waffles.CrateRipper
                         if (type == "Texture") type = shader.GetPropertyTextureDimension(i).ToString();
                         properties[shader.GetPropertyName(i)] = ShaderSourceRecovery.PropertyType(type);
                     }
-                    result[shader.name] = new ShaderBinding { Name = shader.name, Guid = actualGuid, FileId = fileId, PropertyTypes = properties };
+                    result[shader.name] = new ShaderBinding { Name = shader.name, Guid = actualGuid, FileId = fileId, PropertyTypes = properties, Reconstructed = reconstructed };
                     priorities[shader.name] = priority;
                 }
             }

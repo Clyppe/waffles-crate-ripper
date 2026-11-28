@@ -142,6 +142,9 @@ namespace Waffles.CrateRipper
             var unresolved = MaterialShaderRecovery.UnresolvedMaterials(destination);
             recovery.unresolvedMaterials = unresolved.Count;
             result.warnings.AddRange(unresolved);
+            var reconstructed = KnownShaderRecovery.DescribeMaterials(destination);
+            recovery.reconstructedMaterials = reconstructed.Count;
+            result.warnings.AddRange(reconstructed);
             CleanupCompletedJob(plan.Job, result.warnings);
             WriteReports(result);
             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);

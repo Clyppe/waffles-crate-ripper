@@ -1,0 +1,220 @@
+Shader "DynamicLiquidBottle/Glass" {
+	Properties {
+		_Absorption ("Glass Absorption per meter", Vector) = (3.2,0.35,1.6,0)
+		_WallThickness ("Wall Thickness", Range(0.001, 0.01)) = 0.0032
+		_IOR ("Index of Refraction", Range(1.3, 1.7)) = 1.52
+		_Roughness ("Roughness", Range(0.02, 0.3)) = 0.045
+		_Imperfections ("Imperfections", 2D) = "gray" {}
+		_NormalStrength ("Glass Flaws", Range(0, 0.1)) = 0.012
+		_WearMask ("Wear Mask", 2D) = "black" {}
+		_ScuffStrength ("Scuffs", Range(0, 1)) = 0.95
+		_Haze ("Surface Haze", Range(0, 1)) = 0.58
+		[ToggleUI] _InnerSurface ("Inner Surface", Float) = 0
+		[HideInInspector] _FillLUT ("Liquid Fill Table", 2D) = "black" {}
+		[HideInInspector] _FillLevel ("Liquid Fill Level", Range(0, 1)) = 0
+		[HideInInspector] _LiquidTint ("Liquid Transmittance over 45 mm", Vector) = (1,1,1,0)
+	}
+    // Reconstructed editable URP repair, based on the working volume renderer.
+    // This is not the author's recovered HLSL or a saved compiled shader.
+    // Original shader name/property declarations, UV0 proxy, skinned sensors,
+    // signed fill-table sampling and native material motion inputs are retained.
+    SubShader
+    {
+        Tags { "RenderPipeline"="UniversalPipeline" "RenderType"="Transparent" "Queue"="Transparent+10" "IgnoreProjector"="True" }
+        LOD 200
+        Pass
+        {
+            Name "GlassForward"
+            Tags { "LightMode"="UniversalForward" }
+            Blend One OneMinusSrcAlpha
+            ZWrite Off
+            ZTest LEqual
+            Cull Back
+
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex GlassVertex
+            #pragma fragment GlassFragment
+            #pragma multi_compile_instancing
+            #pragma multi_compile_fog
+            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
+            #pragma multi_compile_fragment _ _SHADOWS_SOFT
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_BLENDING
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_BOX_PROJECTION
+
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+
+            TEXTURE2D(_Imperfections); SAMPLER(sampler_Imperfections);
+            TEXTURE2D(_WearMask); SAMPLER(sampler_WearMask);
+            TEXTURE2D(_FillLUT); SAMPLER(sampler_FillLUT);
+            TEXTURE2D_X(_CameraOpaqueTexture); SAMPLER(sampler_CameraOpaqueTexture);
+            // Standard URP supplies TexelSize; BONELAB's URP fork supplies Dim.
+            // A missing/default texture has no usable dimensions and is skipped.
+            float4 _CameraOpaqueTexture_TexelSize;
+            float4 _CameraOpaqueTexture_Dim;
+            float4 _FillLUT_TexelSize;
+
+            CBUFFER_START(UnityPerMaterial)
+                float4 _Absorption;
+                float4 _LiquidTint;
+                float4 _Imperfections_ST;
+                float4 _WearMask_ST;
+                float _WallThickness;
+                float _IOR;
+                float _Roughness;
+                float _NormalStrength;
+                float _ScuffStrength;
+                float _Haze;
+                float _InnerSurface;
+                float _FillLevel;
+
+            CBUFFER_END
+            // _LiquidTint is part of the original glass contract. Apply it
+            // over the actual wall path; the newer optional tint knob is absent.
+            static const float _WetTintStrength = 1;
+
+            struct Attributes
+            {
+                float4 positionOS : POSITION;
+                float3 normalOS : NORMAL;
+                float2 uv : TEXCOORD0;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+            };
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                float3 positionWS : TEXCOORD0;
+                half3 normalWS : TEXCOORD1;
+                float2 uv : TEXCOORD2;
+                float3 positionOS : TEXCOORD3;
+                half fog : TEXCOORD4;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+                UNITY_VERTEX_OUTPUT_STEREO
+            };
+
+            Varyings GlassVertex(Attributes input)
+            {
+                Varyings output = (Varyings)0;
+                UNITY_SETUP_INSTANCE_ID(input);
+                UNITY_TRANSFER_INSTANCE_ID(input, output);
+                UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(output);
+                VertexPositionInputs position = GetVertexPositionInputs(input.positionOS.xyz);
+                output.positionCS = position.positionCS;
+                output.positionWS = position.positionWS;
+                output.positionOS = input.positionOS.xyz;
+                output.normalWS = TransformObjectToWorldNormal(input.normalOS);
+                output.uv = input.uv;
+                output.fog = ComputeFogFactor(position.positionCS.z);
+                return output;
+            }
+
+            float WetGlass(float3 positionOS)
+            {
+                float fill = saturate(_FillLevel);
+                if (fill <= 0.0001) return 0;
+                if (fill >= 0.9999) return 1;
+                float3 upOS = normalize(mul((float3x3)unity_WorldToObject, float3(0, 1, 0)));
+                float height = lerp(-0.12025, 0.10825, fill);
+                if (_FillLUT_TexelSize.z > 4 && _FillLUT_TexelSize.w > 4)
+                {
+                    // Original RHalf table: X = volume fraction, Y = upright
+                    // cosine remapped to 0..1; texels contain signed meters.
+                    float2 dimensions = _FillLUT_TexelSize.zw;
+                    float2 uv = (float2(fill, 0.5 + 0.5 * upOS.y) * (dimensions - 1) + 0.5) / dimensions;
+                    height = SAMPLE_TEXTURE2D(_FillLUT, sampler_FillLUT, uv).r;
+                }
+                float distanceToSurface = dot(positionOS, upOS) - height;
+                float edge = max(fwidth(distanceToSurface), 0.00035);
+                return 1 - smoothstep(-edge, edge, distanceToSurface);
+            }
+
+            half3 GlassNormal(float3 positionWS, half3 normalWS, float height)
+            {
+                // Height-gradient bump works on ripped meshes without tangents.
+                float3 dpdx = ddx(positionWS), dpdy = ddy(positionWS);
+                float3 acrossY = cross(dpdy, normalWS), acrossX = cross(normalWS, dpdx);
+                float determinant = dot(dpdx, acrossY);
+                float signedDeterminant = (determinant < 0 ? -1 : 1) * max(abs(determinant), 1e-10);
+                float3 gradient = (ddx(height) * acrossY + ddy(height) * acrossX) / signedDeterminant;
+                gradient = clamp(gradient, -60, 60);
+                return normalize(normalWS - gradient * max(_NormalStrength, 0) * 0.02);
+            }
+
+            half3 MainLightReflection(half3 normal, half3 view, half roughness, half f0, Light light)
+            {
+                half3 halfway = SafeNormalize(light.direction + view);
+                float nDotV = max(saturate(dot(normal, view)), 0.03);
+                float nDotL = saturate(dot(normal, light.direction));
+                float nDotH = saturate(dot(normal, halfway));
+                float vDotH = saturate(dot(view, halfway));
+                float alpha = max(roughness * roughness, 0.002);
+                float alpha2 = alpha * alpha;
+                float denominator = nDotH * nDotH * (alpha2 - 1) + 1;
+                float distribution = alpha2 / max(PI * denominator * denominator, 1e-7);
+                float k = (roughness + 1) * (roughness + 1) * 0.125;
+                float geometry = (nDotV / (nDotV * (1 - k) + k)) * (nDotL / (nDotL * (1 - k) + k));
+                float fresnel = f0 + (1 - f0) * pow(1 - vDotH, 5);
+                float specular = distribution * geometry * fresnel * nDotL / max(4 * nDotV * nDotL, 0.001);
+                return light.color * light.distanceAttenuation * light.shadowAttenuation * min(specular, 24);
+            }
+
+            half4 GlassFragment(Varyings input) : SV_Target
+            {
+                UNITY_SETUP_INSTANCE_ID(input);
+                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
+                float2 imperfectionsUV = input.uv * _Imperfections_ST.xy + _Imperfections_ST.zw;
+                float imperfections = SAMPLE_TEXTURE2D(_Imperfections, sampler_Imperfections, imperfectionsUV).r;
+                float wear = saturate(SAMPLE_TEXTURE2D(_WearMask, sampler_WearMask, input.uv * _WearMask_ST.xy + _WearMask_ST.zw).r * _ScuffStrength);
+                half3 normal = GlassNormal(input.positionWS, NormalizeNormalPerPixel(input.normalWS), imperfections);
+                half3 view = SafeNormalize(GetWorldSpaceViewDir(input.positionWS));
+                float wet = WetGlass(input.positionOS);
+                float inner = saturate(_InnerSurface);
+                float ior = max(_IOR, 1.001);
+                float surroundingIOR = lerp(1, 1.333, inner * wet);
+                float f0 = pow((ior - surroundingIOR) / (ior + surroundingIOR), 2);
+                float nDotV = saturate(abs(dot(normal, view)));
+                float fresnel = f0 + (1 - f0) * pow(1 - nDotV, 5);
+                float roughness = clamp(_Roughness + wear * 0.35 + saturate(_Haze) * 0.15, 0.025, 0.8);
+                float wallPath = max(_WallThickness, 0) / max(nDotV, 0.18);
+                float3 transmission = exp(-max(_Absorption.rgb, 0) * wallPath);
+                // The hidden tint is transmittance over 45 mm, not an albedo.
+                // Use only the short glass-wall path so the liquid stays visible.
+                transmission *= lerp(float3(1, 1, 1), pow(max(_LiquidTint.rgb, 0.001), wallPath / 0.045), wet * _WetTintStrength);
+                float absorption = saturate(1 - dot(transmission, float3(0.2126, 0.7152, 0.0722)));
+                float scatterOpacity = (wear * 0.035 + saturate(_Haze) * 0.018) * lerp(1, 0.35, inner);
+                float alpha = saturate(fresnel + (1 - fresnel) * absorption + scatterOpacity);
+                Light light = GetMainLight(TransformWorldToShadowCoord(input.positionWS));
+                half3 ambient = SampleSH(normal);
+                half3 reflection = GlossyEnvironmentReflection(reflect(-view, normal), input.positionWS, roughness, 1);
+                half3 color = (reflection + ambient * 0.05) * fresnel;
+                color += MainLightReflection(normal, view, roughness, f0, light);
+                color += (ambient + light.color * saturate(dot(normal, light.direction)) * light.shadowAttenuation) * transmission * scatterOpacity;
+
+                float2 opaqueSize = max(_CameraOpaqueTexture_TexelSize.zw, _CameraOpaqueTexture_Dim.xy);
+                if (opaqueSize.x > 4 && opaqueSize.y > 4)
+                {
+                    float2 screenUV = GetNormalizedScreenSpaceUV(input.positionCS);
+                    float2 normalVS = mul((float3x3)UNITY_MATRIX_V, normal).xy;
+                    float cameraDistance = max(length(GetWorldSpaceViewDir(input.positionWS)), 0.08);
+                    float2 offset = normalVS * (1 - rcp(ior)) * wallPath / cameraDistance;
+                    offset.x *= _ScreenParams.y / max(_ScreenParams.x, 1);
+                    offset = clamp(offset, -0.012, 0.012);
+                    float2 centerUV = UnityStereoTransformScreenSpaceTex(saturate(screenUV));
+                    float2 refractedUV = UnityStereoTransformScreenSpaceTex(saturate(screenUV + offset));
+                    half3 center = SAMPLE_TEXTURE2D_X(_CameraOpaqueTexture, sampler_CameraOpaqueTexture, centerUV).rgb;
+                    half3 refracted = SAMPLE_TEXTURE2D_X(_CameraOpaqueTexture, sampler_CameraOpaqueTexture, refractedUV).rgb;
+                    // Add only a bounded opaque-background difference. Sampling
+                    // scene color as alpha-one glass erases transparent liquid.
+                    color += clamp(refracted - center, -0.15, 0.15) * transmission * (1 - fresnel) * lerp(0.45, 0.18, inner);
+                }
+                // Fog the surface contribution as premultiplied transparency;
+                // the already-fogged scenery/transparent liquid is retained.
+                color = MixFog(color / max(alpha, 0.0001), input.fog) * alpha;
+                return half4(color, alpha);
+            }
+            ENDHLSL
+        }
+    }
+    FallBack Off
+}

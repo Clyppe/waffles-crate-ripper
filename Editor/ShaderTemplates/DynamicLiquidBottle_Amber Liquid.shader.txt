@@ -1,0 +1,587 @@
+Shader "DynamicLiquidBottle/Amber Liquid" {
+	Properties {
+		_LiquidColor ("Liquid Color", Color) = (0.99,0.88,0.55,1)
+		_Absorption ("Absorption RGB per meter", Vector) = (0.75,3,13.5,0)
+		_Density ("Density", Range(0.1, 5)) = 1
+		_Scattering ("Scattering", Range(0, 0.2)) = 0.003
+		_FillLevel ("FillLevel", Range(0, 1)) = 0.65
+		_FillLUT ("Volume Fill Table", 2D) = "black" {}
+		_WaveIntensity ("Higher Slosh Modes (meters)", Range(0, 0.004)) = 0.0012
+		_RippleIntensity ("Ripple Height (meters)", Range(0, 0.0005)) = 0.00012
+		_WaveFrequency ("Wave Frequency", Range(0, 3)) = 1
+		_WaveSpeed ("Wave Speed", Range(0, 3)) = 0.75
+		_WavePhase ("Wave Phase", Range(0, 6.2832)) = 0
+		_Roughness ("Surface Roughness", Range(0.02, 0.5)) = 0.035
+		_IOR ("Index of Refraction", Range(1.2, 1.6)) = 1.34
+		_SurfaceReflection ("Surface Reflection", Range(0, 1)) = 0.9
+		_MotionGain ("Slosh Response", Range(0, 100)) = 52
+		[HideInInspector] _MotionOrigin ("Pendulum Pivot (w = arm length)", Vector) = (0,0.025,0,0.0191)
+		[HideInInspector] _FlowGain ("Flow Sensor Gain", Float) = 18
+		[HideInInspector] _SloshDecay ("Slosh Decay Time (s)", Float) = 0.61
+		_ContactPinning ("Contact Pinning (meters)", Range(0, 0.003)) = 0.0008
+		_MeniscusHeight ("Meniscus Height (meters)", Range(0, 0.003)) = 0.0012
+		_MeniscusWidth ("Meniscus Width (meters)", Range(0.0005, 0.005)) = 0.0018
+		_RefractionStrength ("Refraction", Range(0, 1)) = 0.9
+		_FoamDensity ("Foam Density", Range(0, 1)) = 0.7
+		_FoamOpacity ("Foam Opacity", Range(0, 1)) = 0.28
+		[Toggle(_FOAM_ON)] _Foam ("Foam", Float) = 1
+		[Toggle(_BUBBLES_ON)] _Bubbles ("Bubbles", Float) = 1
+		_BubbleDensity ("Bubble Density", Range(0, 1)) = 1
+		_BubbleSize ("Bubble Radius (meters)", Range(0.0001, 0.003)) = 0.0017
+		_BubbleOpacity ("Bubble Opacity", Range(0, 1)) = 0.95
+		_BubbleRiseSpeed ("Bubble Rise Speed", Range(0, 0.06)) = 0.025
+		_BubblePhase ("Bubble Phase", Float) = 0
+		_BubbleThreshold ("Bubble Motion Threshold (meters)", Range(0.001, 0.02)) = 0.005
+		[Toggle(_BOTTLE_LOW)] _LowQuality ("Low Quality", Float) = 0
+	}
+    // Reconstructed editable URP repair, based on the working volume renderer.
+    // This is not the author's recovered HLSL or a saved compiled shader.
+    // Original shader name/property declarations, UV0 proxy, skinned sensors,
+    // signed fill-table sampling and native material motion inputs are retained.
+    SubShader
+    {
+        Tags { "RenderPipeline"="UniversalPipeline" "RenderType"="Transparent" "Queue"="Transparent" }
+        Pass
+        {
+            Name "LiquidVolume"
+            Tags { "LightMode"="UniversalForward" }
+            Cull Front
+            ZWrite Off
+            ZTest LEqual
+            Blend One OneMinusSrcAlpha
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex Vert
+            #pragma fragment Frag
+            #pragma multi_compile_instancing
+            #pragma multi_compile_fog
+            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
+            #pragma multi_compile_fragment _ _SHADOWS_SOFT
+            #pragma shader_feature_local_fragment _FOAM_ON
+            #pragma shader_feature_local_fragment _BUBBLES_ON
+            #pragma shader_feature_local_fragment _BOTTLE_LOW
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+            TEXTURE2D_X(_CameraOpaqueTexture); SAMPLER(sampler_CameraOpaqueTexture);
+            float4 _CameraOpaqueTexture_TexelSize;
+            float4 _CameraOpaqueTexture_Dim;
+
+            TEXTURE2D(_FillLUT); SAMPLER(sampler_FillLUT);
+            CBUFFER_START(UnityPerMaterial)
+                float4 _LiquidColor, _Absorption, _MotionOrigin, _FillLUT_TexelSize;
+                float _Density, _Scattering, _FillLevel;
+                float _WaveIntensity, _RippleIntensity, _WaveFrequency, _WaveSpeed, _WavePhase;
+                float _Roughness, _IOR, _SurfaceReflection, _MotionGain, _FlowGain, _SloshDecay;
+                float _ContactPinning, _MeniscusHeight, _MeniscusWidth, _RefractionStrength;
+                float _FoamDensity, _FoamOpacity, _Foam, _Bubbles;
+                float _BubbleDensity, _BubbleSize, _BubbleOpacity, _BubbleRiseSpeed, _BubblePhase, _BubbleThreshold, _LowQuality;
+            CBUFFER_END
+
+            // Immutable compatibility settings for the original bottle only.
+            // Keep the exact exported 33-property schema; no added material
+            // appearance controls, external controller, or generic mesh mode.
+            static const float _Opacity = 1, _Exposure = 1, _EmissionStrength = 0;
+            static const float4 _EmissionColor = float4(0,0,0,1);
+            static const float4 _FoamColor = float4(1,1,1,1);
+            static const float4 _BubbleColor = float4(1,1,1,1);
+            static const float4 _BoundsCenter = float4(0,-.006,0,0);
+            static const float4 _BoundsExtents = float4(.0375,.11425,.0375,0);
+            static const float _ContainerShape = 0, _UseUVProxy = 1, _UsePhysicsSensors = 1;
+            static const float _ShakeAmount = 0, _ShakeSensitivity = 1, _AlwaysBubbling = 0;
+            static const float _BubbleSizeVariation = 0, _BubbleSpeedVariation = 0;
+            static const float _BubbleSoftness = 1, _BubbleDistortion = 0;
+            static const float _FoamCellSize = .0018, _FoamEdgeAccumulation = 0;
+            static const float _FoamMotionResponse = 1, _FoamDriftSpeed = 0;
+
+            struct Attributes
+            {
+                float3 positionOS : POSITION;
+                float3 normalOS : NORMAL;
+                float3 boxOS : TEXCOORD0;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+            };
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                float3 boxOS : TEXCOORD0;
+                nointerpolation float3 motionUp : TEXCOORD1;
+                nointerpolation float3 sensorOS : TEXCOORD2;
+                nointerpolation float fillPlane : TEXCOORD3;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+                UNITY_VERTEX_OUTPUT_STEREO
+            };
+            float FillHeight(float3 up);
+            Varyings Vert(Attributes input)
+            {
+                Varyings output = (Varyings)0;
+                UNITY_SETUP_INSTANCE_ID(input);
+                UNITY_TRANSFER_INSTANCE_ID(input, output);
+                UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(output);
+                // POSITION is an intentionally collapsed skinned physics sensor.
+                // Actual box corners are in the authored float3 UV0 channel.
+                output.boxOS = _UseUVProxy > .5 ? input.boxOS : input.positionOS;
+                output.positionCS = TransformObjectToHClip(output.boxOS);
+                output.motionUp = input.normalOS;
+                output.sensorOS = input.positionOS;
+                float3 gravity = normalize(float3(unity_ObjectToWorld._m10,unity_ObjectToWorld._m11,unity_ObjectToWorld._m12));
+                float3 motion = _UsePhysicsSensors > .5 && dot(input.normalOS,input.normalOS)>1e-10 ? normalize(input.normalOS) : gravity;
+                float response=clamp(_MotionGain*max(_MotionOrigin.w,.0001),0,2);
+                float3 blended=lerp(gravity,motion,response);
+                float3 planeNormal=dot(blended,blended)>1e-10?normalize(blended):gravity;
+                output.fillPlane=FillHeight(planeNormal);
+                return output;
+            }
+
+            float3 UnitOr(float3 value, float3 fallback)
+            { return dot(value,value) > 1e-10 ? normalize(value) : fallback; }
+
+            float Radius(float y)
+            {
+                if (y < -.117) return lerp(.027, .033, saturate((y + .120) / .003));
+                if (y < -.110) return lerp(.033, .0365, saturate((y + .117) / .007));
+                if (y < .025) return .0365;
+                if (y < .043) return lerp(.0365, .03391, (y - .025) / .018);
+                if (y < .055) return lerp(.03391, .02903, (y - .043) / .012);
+                if (y < .075) return lerp(.02903, .01401, (y - .055) / .020);
+                if (y < .084) return lerp(.01401, .0117, (y - .075) / .009);
+                return lerp(.0117, .0115, saturate((y - .084) / .024));
+            }
+
+            float ContainerField(float3 p)
+            {
+                float3 halfSize = max(_BoundsExtents.xyz,.0001);
+                float3 q = p - _BoundsCenter.xyz;
+                float result = (length(q/halfSize)-1)*min(min(halfSize.x,halfSize.y),halfSize.z);
+                if (_ContainerShape < .5) result = max(length(p.xz) - Radius(p.y), max(-.120 - p.y, p.y - .108));
+                else if (_ContainerShape < 1.5) result = max((length(q.xz/halfSize.xz)-1)*min(halfSize.x,halfSize.z), abs(q.y)-halfSize.y);
+                else if (_ContainerShape < 2.5) { float3 d=abs(q)-halfSize; result = max(max(d.x,d.y),d.z); }
+                return result;
+            }
+
+            float PositivePower(float x,int dimension)
+            { x=max(x,0); return dimension==3 ? x*x*x : x*x; }
+
+            float BoxCdf(float distance,float3 halfProjection)
+            {
+                float3 width=halfProjection*2;
+                if(width.x<width.y) width.xy=width.yx;
+                if(width.y<width.z) width.yz=width.zy;
+                if(width.x<width.y) width.xy=width.yx;
+                float s=distance+halfProjection.x+halfProjection.y+halfProjection.z;
+                if(width.y<.0001*max(width.x,.0001)) return saturate(s/max(width.x,.0001));
+                if(width.z<.0001*max(width.x,.0001))
+                    return saturate((PositivePower(s,2)-PositivePower(s-width.x,2)-PositivePower(s-width.y,2)+PositivePower(s-width.x-width.y,2))/(2*width.x*width.y));
+                float total=PositivePower(s,3)-PositivePower(s-width.x,3)-PositivePower(s-width.y,3)-PositivePower(s-width.z,3)
+                    +PositivePower(s-width.x-width.y,3)+PositivePower(s-width.x-width.z,3)+PositivePower(s-width.y-width.z,3)
+                    -PositivePower(s-width.x-width.y-width.z,3);
+                return saturate(total/(6*width.x*width.y*width.z));
+            }
+
+            float DiskCdf(float x)
+            {
+                x=clamp(x,-1,1);
+                return .5+(asin(x)+x*sqrt(max(1-x*x,0)))/PI;
+            }
+            float DiskIntegral(float x)
+            {
+                if(x<=-1) return 0;
+                if(x>=1) return x;
+                float r=sqrt(max(1-x*x,0));
+                return .5*x+(x*asin(x)+r-r*r*r/3)/PI;
+            }
+            float CylinderCdf(float distance,float axial,float radial)
+            {
+                if(radial<.0001) return saturate(.5+distance/max(2*axial,.0001));
+                if(axial<.0001) return DiskCdf(distance/radial);
+                return saturate(radial*(DiskIntegral((distance+axial)/radial)-DiskIntegral((distance-axial)/radial))/(2*axial));
+            }
+
+            float ConservedHeight(float3 up)
+            {
+                float3 extent=max(_BoundsExtents.xyz,.0001);
+                float axial=abs(up.y)*extent.y, radial=length(up.xz*extent.xz);
+                float radius=_ContainerShape<1.5 ? axial+radial : _ContainerShape<2.5 ? dot(abs(up),extent) : length(up*extent);
+                float amount=min(saturate(_FillLevel),1-saturate(_FillLevel));
+                float lo=-radius,hi=0;
+                // Runs per vertex, rather than per volume sample/pixel. The
+                // analytic volume CDF keeps the chosen amount when tilted.
+                [unroll] for(int solve=0;solve<12;solve++)
+                {
+                    float d=(lo+hi)*.5;
+                    float cdf;
+                    if(_ContainerShape<1.5) cdf=CylinderCdf(d,axial,radial);
+                    else if(_ContainerShape<2.5) cdf=BoxCdf(d,abs(up)*extent);
+                    else { float t=d/max(radius,.0001); cdf=(2+3*t-t*t*t)*.25; }
+                    if(cdf<amount) lo=d; else hi=d;
+                }
+                float height=(lo+hi)*.5;
+                return dot(_BoundsCenter.xyz,up)+(_FillLevel>.5?-height:height);
+            }
+
+            float FillHeight(float3 up)
+            {
+                float height = ConservedHeight(up);
+                if (_ContainerShape < .5 && _FillLUT_TexelSize.z >= 3)
+                {
+                    float2 size = max(_FillLUT_TexelSize.zw, 1.0);
+                    float2 uv = (float2(saturate(_FillLevel), saturate(up.y * .5 + .5)) * (size - 1.0) + .5) / size;
+                    height = SAMPLE_TEXTURE2D_LOD(_FillLUT, sampler_FillLUT, uv, 0).r;
+                }
+                return height;
+            }
+
+            float Wave(float3 p, float excitation)
+            {
+                float frequency = max(_WaveFrequency, .01);
+                float phase = _Time.y * _WaveSpeed * 4.0 + _WavePhase;
+                float distanceToWall = max(-ContainerField(p),0);
+                float pin = smoothstep(0, max(_ContactPinning, .00001), distanceToWall);
+                float modes = sin(p.x * 51.0 * frequency + phase) * .60 + sin(p.z * 67.0 * frequency - phase * .83) * .40;
+                float damping = rcp(1.0 + max(_SloshDecay,0) * frequency);
+                float waves = modes * _WaveIntensity * (.10 + excitation) * damping;
+                waves += sin((p.x + p.z) * 310.0 * frequency + phase * 2.1) * _RippleIntensity * (.15 + excitation);
+                return waves * pin + _MeniscusHeight * exp(-distanceToWall / max(_MeniscusWidth,.0001));
+            }
+
+            float Field(float3 p, float3 up, float height, float excitation)
+            {
+                float bottle = ContainerField(p);
+                float surface = dot(p,up) - height - Wave(p,excitation);
+                if (_FillLevel >= .9999) surface = -1;
+                return max(bottle,surface);
+            }
+
+            float2 BoxInterval(float3 origin, float3 direction)
+            {
+                float3 safeDirection = (step(0.0,direction) * 2.0 - 1.0) * max(abs(direction), 1e-7);
+                float3 halfSize = max(_BoundsExtents.xyz,.0001);
+                float3 a = (_BoundsCenter.xyz-halfSize-origin) / safeDirection;
+                float3 b = (_BoundsCenter.xyz+halfSize-origin) / safeDirection;
+                float3 lo = min(a,b), hi = max(a,b);
+                return float2(max(max(lo.x,lo.y),lo.z), min(min(hi.x,hi.y),hi.z));
+            }
+
+            float Hash(float3 p) { return frac(sin(dot(p,float3(127.1,311.7,74.7))) * 43758.5453); }
+
+            float FoamNoise(float2 p)
+            {
+                float2 cell=floor(p), f=frac(p); f=f*f*(3-2*f);
+                return lerp(lerp(Hash(float3(cell,17)),Hash(float3(cell+float2(1,0),17)),f.x),
+                    lerp(Hash(float3(cell+float2(0,1),17)),Hash(float3(cell+1,17)),f.x),f.y);
+            }
+
+            float2 SurfaceFoam(float3 p,float3 up)
+            {
+                float3 normalWS=TransformObjectToWorldNormal(up);
+                float3 tangent=UnitOr(cross(normalWS,float3(0,0,1)),float3(1,0,0));
+                float3 metricPosition=mul((float3x3)unity_ObjectToWorld,p-_BoundsCenter.xyz);
+                float2 uv=float2(dot(metricPosition,tangent),dot(metricPosition,cross(tangent,normalWS)));
+                uv+=float2(.67,-.43)*_Time.y*_FoamDriftSpeed;
+                uv/=max(_FoamCellSize,.0002);
+                float2 tile=floor(uv), fraction=frac(uv);
+                float nearest=10,second=10,seed=0;
+                // Uneven, connected cells give foam thin wet membranes rather
+                // than independent white speckles. Nine cells bound the cost.
+                [unroll] for(int y=-1;y<=1;y++)
+                [unroll] for(int x=-1;x<=1;x++)
+                {
+                    float2 offset=float2(x,y), id=tile+offset;
+                    float2 center=.18+.64*float2(Hash(float3(id,31)),Hash(float3(id,59)));
+                    float distance=length(offset+center-fraction);
+                    if(distance<nearest) { second=nearest; nearest=distance; seed=Hash(float3(id,97)); }
+                    else second=min(second,distance);
+                }
+                float aa=max(fwidth(nearest),.015);
+                float membrane=1-smoothstep(.035,.035+aa*1.5,second-nearest);
+                float film=lerp(.15,.36,seed)+membrane*.64;
+                float cluster=FoamNoise(uv*.19)+FoamNoise(uv*.067+19)*.32;
+                float density=saturate(_FoamDensity);
+                float coverage=smoothstep(1.2-density-.12,1.2-density+.12,cluster)*saturate(density*8);
+                return float2(film,coverage);
+            }
+
+            float3 BubbleFrame(float3 p, float3 right, float3 up, float3 forward)
+            {
+                return float3(dot(p,right),dot(p,up),dot(p,forward));
+            }
+
+            float BubbleColumnTravel(float2 column, float cellSize)
+            {
+                // Each vertical stream has one constant speed and phase. A
+                // sphere never changes speed/identity at a Y-cell boundary.
+                float speedRandom=Hash(float3(column.x,431,column.y));
+                float speedFactor=1+(speedRandom*2-1)*.75*saturate(_BubbleSpeedVariation);
+                float phaseRandom=Hash(float3(column.x,719,column.y));
+                float period=cellSize*2048;
+                float travel=_Time.y*max(_BubbleRiseSpeed,0)*speedFactor+
+                    (_BubblePhase+phaseRandom*2048)*cellSize;
+                return travel-floor(travel/period)*period;
+            }
+
+            float4 BubbleTrace(float3 originOS, float3 directionOS, float first, float last,
+                float3 gravityOS, float3 surfaceUpOS, float height, float excitation, float activity,
+                Light light, float3 illumination, float3 underlying, float3 sharedBackground, float3 absorptionRGB,
+                float pixelWorldWidth)
+            {
+                // Stable world-metre spheres keep their round shape and stated
+                // radius on both a small scaled cube and a nonuniform container.
+                float3 rayWS=mul((float3x3)unity_ObjectToWorld,directionOS);
+                float metric=max(length(rayWS),1e-6);
+                rayWS/=metric;
+                float start=first*metric, finish=last*metric;
+                float3 rise=UnitOr(TransformObjectToWorldNormal(gravityOS),float3(0,1,0));
+                float3 right=UnitOr(cross(rise,float3(0,0,1)),float3(1,0,0));
+                float3 forward=cross(right,rise);
+                float3 anchorWS=TransformObjectToWorld(_BoundsCenter.xyz);
+                float3 rayOrigin=BubbleFrame(TransformObjectToWorld(originOS)-anchorWS,right,rise,forward);
+                float3 rayDirection=BubbleFrame(rayWS,right,rise,forward);
+                float baseRadius=max(_BubbleSize,.0001);
+                float cellSize=baseRadius*5.4;
+                float3 cell=floor((rayOrigin+rayDirection*start)/cellSize);
+                float travel=BubbleColumnTravel(cell.xz,cellSize);
+                cell.y=floor((rayOrigin.y+rayDirection.y*start-travel)/cellSize);
+                float3 signs=step(0.0,rayDirection)*2-1;
+                float3 safeDirection=signs*max(abs(rayDirection),1e-7);
+                float3 next=(cell+step(0.0,rayDirection))*cellSize;
+                next.y+=travel;
+                float3 nextT=(next-rayOrigin)/safeDirection;
+                float3 deltaT=cellSize/abs(safeDirection);
+                float cellEntry=start;
+                float stepEpsilon=max(cellSize*.00001,.0000001);
+                float3x3 inverseMatrix=(float3x3)unity_WorldToObject;
+                float inverseScale=max(length(inverseMatrix[0]),max(length(inverseMatrix[1]),length(inverseMatrix[2])));
+                float planeScale=max(length(mul(surfaceUpOS,inverseMatrix)),1e-6);
+                float4 accumulated=0;
+                #if defined(_BOTTLE_LOW)
+                    const int bubbleCells=8;
+                #else
+                    const int bubbleCells=16;
+                #endif
+                [loop] for(int bubbleIndex=0;bubbleIndex<bubbleCells;bubbleIndex++)
+                {
+                    if(cellEntry>finish || accumulated.a>.92) break;
+                    float3 seed=cell;
+                    seed.y-=floor(seed.y/2048)*2048;
+                    float cluster=smoothstep(.25,.8,Hash(floor(seed*.25)+137));
+                    float clusteredDensity=saturate(_BubbleDensity*activity*lerp(1,lerp(.35,1.6,cluster),saturate(excitation)));
+                    if(Hash(seed+3)<clusteredDensity)
+                    {
+                        float radius=baseRadius*lerp(1-saturate(_BubbleSizeVariation)*.72,1+saturate(_BubbleSizeVariation)*.72,Hash(seed+73));
+                        float3 jitter=(float3(Hash(seed+11),Hash(seed+29),Hash(seed+53))-.5)*.30;
+                        // The maximum radius plus jitter fits inside this cell,
+                        // so DDA needs no 27-neighbour searches or point marching.
+                        float3 center=(cell+.5+jitter)*cellSize;
+                        center.y+=travel;
+                        float closestT=dot(center-rayOrigin,rayDirection);
+                        float3 closest=rayOrigin+rayDirection*closestT-center;
+                        float closestDistance=length(closest);
+                        float softness=max(_BubbleSoftness,.25);
+                        float edge=min(max(radius*.035*softness,pixelWorldWidth*.55*softness),
+                            min(radius*.45,max(cellSize*.35-radius,radius*.035)));
+                        if(closestDistance<radius+edge)
+                        {
+                            float halfChord=sqrt(max(radius*radius-dot(closest,closest),0));
+                            float sphereT=closestT-halfChord;
+                            if(sphereT<start) sphereT=closestT+halfChord;
+                            if(sphereT>=start && sphereT<=finish)
+                            {
+                                float3 centerWS=anchorWS+right*center.x+rise*center.y+forward*center.z;
+                                float3 centerOS=TransformWorldToObject(centerWS);
+                                float surfaceDistance=(height+Wave(centerOS,excitation)-dot(centerOS,surfaceUpOS))/planeScale;
+                                float surfaceFade=_FillLevel>=.9999 ? 1 : smoothstep(radius*.15,radius*1.8,surfaceDistance);
+                                float wallFade=smoothstep(radius*inverseScale*.4,radius*inverseScale*1.4,-ContainerField(centerOS));
+                                float silhouette=1-smoothstep(radius-edge,radius+edge,closestDistance);
+                                float subpixel=saturate(4*radius*radius/max(pixelWorldWidth*pixelWorldWidth,1e-10));
+                                float budgetFade=saturate((bubbleCells-bubbleIndex-1)*.5);
+                                float depth=max(sphereT-start,0);
+                                float3 depthTransmission=exp(-max(absorptionRGB,0)*max(_Density,0)*depth);
+                                float visibility=surfaceFade*wallFade*silhouette*subpixel*budgetFade;
+                                if(visibility>.001)
+                                {
+                                    float3 normalGrid=UnitOr(rayOrigin+rayDirection*sphereT-center,-rayDirection);
+                                    float3 normalWS=right*normalGrid.x+rise*normalGrid.y+forward*normalGrid.z;
+                                    float3 viewWS=-rayWS;
+                                    float facing=saturate(dot(normalWS,viewWS));
+                                    float rim=pow(1-facing,1.7);
+                                    float outerRim=pow(1-facing,4);
+                                    float relativeIOR=max(_IOR,1.001);
+                                    float critical=smoothstep(.92,1.05,sqrt(saturate(1-facing*facing))*relativeIOR);
+                                    float3 refracted=refract(rayWS,normalWS,relativeIOR);
+                                    float lens=saturate(_BubbleDistortion)*(1-critical)*(1-rim);
+                                    float lensLight=dot(refracted-rayWS,light.direction)*.16*lens;
+                                    float3 clearBoost=min(exp(max(absorptionRGB,0)*max(_Density,0)*radius*2),1.6);
+                                    float3 lensColor=lerp(underlying*clearBoost,sharedBackground,lens*.10);
+                                    lensColor*=max(.3,1-outerRim*.48+lensLight);
+                                    float3 halfway=UnitOr(light.direction+viewWS,viewWS);
+                                    float highlight=pow(saturate(dot(normalWS,halfway)),112);
+                                    float rimLighting=.25+.75*saturate(dot(normalWS,light.direction));
+                                    float3 shine=_BubbleColor.rgb*(illumination*rim*rimLighting*.40+
+                                        light.color*light.distanceAttenuation*light.shadowAttenuation*highlight*1.6);
+                                    float bubbleAlpha=saturate(_BubbleOpacity*visibility*(.12+rim*.38+critical*.18));
+                                    float3 bubbleColor=(lensColor+shine)*depthTransmission;
+                                    accumulated.rgb+=(1-accumulated.a)*bubbleColor*bubbleAlpha;
+                                    accumulated.a+=(1-accumulated.a)*bubbleAlpha;
+                                }
+                            }
+                        }
+                    }
+                    float exitT=min(nextT.x,min(nextT.y,nextT.z));
+                    if(exitT>finish) break;
+                    float3 advance=step(nextT,exitT+cellSize*.0001);
+                    cell+=signs*advance;
+                    nextT+=deltaT*advance;
+                    cellEntry=max(exitT,cellEntry+stepEpsilon);
+                    if(advance.x>.5 || advance.z>.5)
+                    {
+                        // A new X/Z stream has a different Y offset. Rebase its
+                        // row at the entry point, including negative/tied rays,
+                        // rather than keeping the previous stream's row index.
+                        travel=BubbleColumnTravel(cell.xz,cellSize);
+                        float entryY=rayOrigin.y+rayDirection.y*(cellEntry+stepEpsilon);
+                        cell.y=floor((entryY-travel)/cellSize);
+                        nextT.y=max(((cell.y+step(0.0,rayDirection.y))*cellSize+travel-rayOrigin.y)/safeDirection.y,
+                            cellEntry+stepEpsilon*.1);
+                    }
+                }
+                return accumulated;
+            }
+
+            struct Pixel { half4 color : SV_Target; float depth : SV_Depth; };
+            Pixel Frag(Varyings input)
+            {
+                UNITY_SETUP_INSTANCE_ID(input);
+                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
+                clip(_FillLevel - .0001);
+                float3 cameraWS = GetCameraPositionWS();
+                float3 origin = TransformWorldToObject(cameraWS);
+                float3 direction = UnitOr(input.boxOS-origin,float3(0,0,1));
+                float3 forwardWS=-float3(UNITY_MATRIX_V._m20,UNITY_MATRIX_V._m21,UNITY_MATRIX_V._m22);
+                if (unity_OrthoParams.w > .5)
+                {
+                    float3 pointWS=TransformObjectToWorld(input.boxOS);
+                    origin=TransformWorldToObject(pointWS-forwardWS*dot(pointWS-cameraWS,forwardWS));
+                    direction=UnitOr(mul((float3x3)unity_WorldToObject,forwardWS),float3(0,0,1));
+                }
+                float2 interval = BoxInterval(origin,direction);
+                interval.x = max(interval.x,.0001);
+                clip(interval.y - interval.x);
+                // For nonuniform scales a plane normal transforms as a covector.
+                float3 gravity = UnitOr(float3(unity_ObjectToWorld._m10, unity_ObjectToWorld._m11, unity_ObjectToWorld._m12),float3(0,1,0));
+                float3 motion = _UsePhysicsSensors > .5 ? UnitOr(input.motionUp,gravity) : gravity;
+                float response = clamp(_MotionGain * max(_MotionOrigin.w,.0001),0,2.0);
+                float3 up = UnitOr(lerp(gravity,motion,response),gravity);
+                float3 flow = _UsePhysicsSensors > .5 ? (_MotionOrigin.xyz - input.sensorOS) - motion * (_MotionOrigin.w * .499) : float3(0,0,0);
+                float excitation = min(length(motion-gravity) + length(flow) * max(_FlowGain,0) + _ShakeAmount*max(_ShakeSensitivity,0),2.0);
+                float height = input.fillPlane;
+
+                #if defined(_BOTTLE_LOW)
+                    const int steps = 24;
+                #else
+                    const int steps = 48;
+                #endif
+                float stride = (interval.y-interval.x)/steps;
+                float first = -1, last = interval.x, lengthOS = 0;
+                [loop] for (int sampleIndex=0; sampleIndex<steps; sampleIndex++)
+                {
+                    float t = interval.x + (sampleIndex + .5) * stride;
+                    if (Field(origin + direction*t,up,height,excitation) <= 0)
+                    {
+                        if (first < 0) first = t;
+                        last = t;
+                        lengthOS += stride;
+                    }
+                }
+                clip(first);
+                // Refine the visible surface without multiplying volume samples.
+                float outside = max(interval.x,first-stride), inside = first;
+                [unroll] for(int refine=0;refine<5;refine++)
+                {
+                    float middle = (outside+inside)*.5;
+                    if (Field(origin+direction*middle,up,height,excitation)>0) outside=middle; else inside=middle;
+                }
+                float3 hit = origin+direction*inside;
+                float3 hitWS = TransformObjectToWorld(hit);
+                float3 view = unity_OrthoParams.w > .5 ? -forwardWS : UnitOr(cameraWS-hitWS,float3(0,0,1));
+                float epsilon = .00015;
+                float3 gradient = float3(
+                    Field(hit+float3(epsilon,0,0),up,height,excitation)-Field(hit-float3(epsilon,0,0),up,height,excitation),
+                    Field(hit+float3(0,epsilon,0),up,height,excitation)-Field(hit-float3(0,epsilon,0),up,height,excitation),
+                    Field(hit+float3(0,0,epsilon),up,height,excitation)-Field(hit-float3(0,0,epsilon),up,height,excitation));
+                float3 normalOS = UnitOr(gradient,up);
+                float3 normalWS = TransformObjectToWorldNormal(normalOS);
+                float meters = length(mul((float3x3)unity_ObjectToWorld,direction*lengthOS));
+                // The original serialized glass tint is consistent with
+                // exp(-(_Absorption - 3*log(_LiquidColor))*.045) in all RGB
+                // channels. Preserve that modest color absorption separately
+                // from the authored per-metre absorption, rather than using
+                // the later generic shader's stronger factor of 25.
+                float3 liquidTint = clamp(_LiquidColor.rgb,.001,1.0);
+                float3 absorption = max(_Absorption.rgb,0) - log(liquidTint) * 3.0;
+                float3 transmittance = exp(-absorption * max(_Density,0) * meters);
+                float alpha = saturate(1.0-min(min(transmittance.r,transmittance.g),transmittance.b));
+                Light light = GetMainLight(TransformWorldToShadowCoord(hitWS));
+                float3 ambient = max(SampleSH(normalWS),.025);
+                float3 illumination = ambient + light.color * saturate(dot(normalWS,light.direction)) * light.distanceAttenuation * light.shadowAttenuation;
+                float3 background = liquidTint * illumination;
+                float2 screenUV = GetNormalizedScreenSpaceUV(input.positionCS);
+                float2 backgroundSize = max(_CameraOpaqueTexture_TexelSize.zw,_CameraOpaqueTexture_Dim.xy);
+                bool hasBackground = backgroundSize.x > 2 && backgroundSize.y > 2;
+                if (hasBackground)
+                {
+                    float2 bend = mul((float3x3)UNITY_MATRIX_V,normalWS).xy * (_IOR-1.0) * _RefractionStrength * min(meters,.15) * .12;
+                    background = SAMPLE_TEXTURE2D_X(_CameraOpaqueTexture, sampler_CameraOpaqueTexture,
+                        UnityStereoTransformScreenSpaceTex(saturate(screenUV+bend))).rgb;
+                }
+                float3 scatter = liquidTint * illumination * (1-transmittance) * saturate(_Scattering*75.0);
+                // Premultiplied transmission approximates wavelength absorption
+                // without making the proxy opaque when scene color is unavailable.
+                float3 color = background * max(transmittance-(1-alpha),0) + scatter;
+                float f0 = (_IOR-1.0)/max(_IOR+1.0,.01); f0 *= f0;
+                float fresnel = f0 + (1-f0)*pow(1-saturate(dot(normalWS,view)),5);
+                float3 reflection = GlossyEnvironmentReflection(reflect(-view,normalWS),hitWS,saturate(_Roughness),1);
+                float3 halfVector = UnitOr(light.direction+view,normalWS);
+                float specular = pow(saturate(dot(normalWS,halfVector)),lerp(512.0,8.0,saturate(_Roughness*2.0)));
+                color += (reflection + light.color*specular*light.distanceAttenuation*light.shadowAttenuation) * fresnel * _SurfaceReflection;
+
+                #if defined(_BUBBLES_ON)
+                    float sensedMotion=(length(flow)*max(_FlowGain,0)/18.0+length(motion-gravity)*max(_MotionOrigin.w,0))*max(_ShakeSensitivity,0);
+                    float shaken=max(saturate((sensedMotion-_BubbleThreshold)/max(_BubbleThreshold,.0001)),saturate(_ShakeAmount*_ShakeSensitivity));
+                    float activity=max(shaken,saturate(_AlwaysBubbling)*.35);
+                    if(activity>.001 && _BubbleDensity>.001 && _BubbleOpacity>.001)
+                    {
+                        float pixelWorldWidth=max(length(ddx(hitWS)),length(ddy(hitWS)));
+                        float4 bubbles=BubbleTrace(origin,direction,first,last,gravity,up,height,excitation,activity,
+                            light,illumination,color/max(alpha,.0001),background,absorption,pixelWorldWidth);
+                        color=color*(1-bubbles.a)+bubbles.rgb;
+                        alpha=saturate(alpha+(1-alpha)*bubbles.a);
+                    }
+                #endif
+                #if defined(_FOAM_ON)
+                    float cap = smoothstep(.25,.85,dot(normalOS,up));
+                    float2 foamCells=SurfaceFoam(hit,up);
+                    float3x3 inverseScaleMatrix=(float3x3)unity_WorldToObject;
+                    float localUnitsPerMeter=max(length(inverseScaleMatrix[0]),max(length(inverseScaleMatrix[1]),length(inverseScaleMatrix[2])));
+                    float edge=exp(-max(-ContainerField(hit),0)/max(_FoamCellSize*3*localUnitsPerMeter,.00001));
+                    float accumulation=saturate(.12+excitation*_FoamMotionResponse+edge*_FoamEdgeAccumulation);
+                    float foam=saturate(foamCells.y*foamCells.x*cap*_FoamOpacity*accumulation);
+                    color = color*(1-foam) + illumination*_FoamColor.rgb*foam*(.85+.15*foamCells.x);
+                    alpha = saturate(alpha+foam*(1-alpha));
+                #endif
+                float4 hitCS = TransformWorldToHClip(hitWS);
+                float fog = ComputeFogFactor(hitCS.z);
+                color = MixFog(color/max(alpha,.0001),fog)*alpha;
+                Pixel output;
+                color = color*max(_Exposure,0)+_EmissionColor.rgb*_EmissionStrength*alpha;
+                output.color = half4(max(color,0)*saturate(_Opacity),alpha*saturate(_Opacity));
+                output.depth = hitCS.z / hitCS.w;
+                #if defined(SHADER_API_GLCORE) || defined(SHADER_API_GLES) || defined(SHADER_API_GLES3)
+                    output.depth = output.depth * .5 + .5;
+                #endif
+                return output;
+            }
+            ENDHLSL
+        }
+    }
+
+    Fallback Off
+}

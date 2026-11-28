@@ -15,6 +15,8 @@ namespace Waffles.CrateRipper.Tests
             tests.Add(new KeyValuePair<string, Action>("Authored custom shader source and includes take precedence over installed shaders", AuthoredSourcePrecedence));
             tests.Add(new KeyValuePair<string, Action>("Custom shader reconnection requires a compatible original property schema", CustomSchema));
             tests.Add(new KeyValuePair<string, Action>("Dynamic bottle shader contracts reject flat same-name stand-ins", BottleContracts));
+            tests.Add(new KeyValuePair<string, Action>("Reconstructed shader bindings defer to disclosed editor recipes and signed inputs", ReconstructedDeferred));
+            tests.Add(new KeyValuePair<string, Action>("Missing TMP include reconnects only to one installed exact dependency", TmpInclude));
         }
 
         private const string PrefabGuid = "11111111111111111111111111111111";
@@ -141,7 +143,7 @@ namespace Waffles.CrateRipper.Tests
 
         private static void CustomSchema()
         {
-            foreach (var mode in new[] { "compatible", "missing", "wrong-type", "wrong-dimension", "unknown-schema" })
+            foreach (var mode in new[] { "compatible", "color-vector", "missing", "wrong-type", "wrong-dimension", "unknown-schema" })
             using (var fixture = new Fixture("custom-schema-" + mode))
             {
                 const string name = "Custom/Ink Surface";
@@ -155,17 +157,19 @@ namespace Waffles.CrateRipper.Tests
                 if (mode == "missing") properties.Remove("_Strength");
                 if (mode == "wrong-type") properties["_BaseMap"] = "Vector";
                 if (mode == "wrong-dimension") properties["_BaseMap"] = "TextureCube";
+                if (mode == "color-vector") properties["_Color"] = "Vector";
                 var report = Import(fixture, source, new Dictionary<string, ShaderBinding> {
                     [name] = new ShaderBinding { Name = name, Guid = TargetShaderGuid, FileId = 123456,
                         PropertyTypes = mode == "unknown-schema" ? null : properties }
                 });
                 var output = fixture.PathFor("project/Assets/Recovered");
-                bool compatible = mode == "compatible";
+                bool compatible = mode == "compatible" || mode == "color-vector";
                 Check.Equal(compatible ? 1 : 0, report.reusedShaders, "Only a verified property-compatible implementation may reconnect: " + mode);
                 var material = File.ReadAllText(Path.Combine(output, "Skin.mat"));
                 Check.True(material.Contains(KeywordBlock) && material.Contains("m_Scale: {x: 4, y: 2}") && material.Contains("_SSRTemporalMul: 0.7"), "Custom reconnection must preserve saved properties and keyword lists: " + mode);
                 Check.True(compatible ? material.Contains("m_Shader: {fileID: 123456, guid: " + TargetShaderGuid) : File.Exists(Path.Combine(output, "Legacy.shader")), "Unverified implementations must retain their source material/shader reference: " + mode);
                 Check.True(compatible || report.warnings.Any(w => w.Contains("Rejected same-name shader") && w.Contains("incompatible properties")), "Rejected schemas must name the incompatibility: " + mode);
+                if (mode == "color-vector") Check.True(report.warnings.Any(w => w.Contains("Color/Vector metadata differs") && w.Contains("without conversion")), "Native Color/Vector export discrepancies must preserve raw values and be disclosed.");
             }
         }
 
@@ -174,14 +178,44 @@ namespace Waffles.CrateRipper.Tests
             var empty = new Dictionary<string, string>();
             Check.True(ShaderSourceRecovery.IncompatibleProperties("DynamicLiquidBottle/Amber Liquid", empty, empty).Contains("_MotionOrigin"), "A same-name liquid stand-in cannot omit the slosh origin.");
             Check.True(ShaderSourceRecovery.IncompatibleProperties("DynamicLiquidBottle/Glass", empty, empty).Contains("_WallThickness"), "A same-name glass stand-in cannot omit optical thickness.");
-            var glass = new Dictionary<string, string> {
-                ["_FillLUT"] = "Texture2D", ["_FillLevel"] = "Range", ["_Absorption"] = "Vector",
-                ["_IOR"] = "Float", ["_WallThickness"] = "Float", ["_Imperfections"] = "Texture2D"
-            };
+            var glass = ShaderSourceRecovery.KnownProperties("DynamicLiquidBottle/Glass");
+            Check.Equal(13, glass.Count, "Lost glass references still require the complete thirteen-property contract.");
+            Check.Equal(33, ShaderSourceRecovery.KnownProperties("DynamicLiquidBottle/Amber Liquid").Count, "Lost liquid references still require the complete thirty-three-property contract.");
+            glass["_FillLevel"] = "Range";
             Check.Equal(0, ShaderSourceRecovery.IncompatibleProperties("DynamicLiquidBottle/Glass", empty, glass).Length, "A native bottle glass schema supports exact implementation reconnection.");
             Check.True(ShaderSourceRecovery.IsCompiledDump("Shader \"Original\" { SubShader { Pass { Program \"vp\" { SubProgram \"d3d11\" { } } } } }"), "GPU assembly dumps are not authoring source.");
             Check.True(!ShaderSourceRecovery.IsCompiledDump("Shader \"Original\" { // Program \"vp\"\nSubShader { Pass { } } }"), "Comment text cannot classify real authoring source as compiled assembly.");
             Check.True(ShaderSourceRecovery.Limitation("DynamicLiquidBottle/Glass", empty.Keys).Contains("fill lookup"), "Known bottle diagnostics explain the missing implementation and retained LUT.");
+        }
+
+        private static void ReconstructedDeferred()
+        {
+            using (var fixture = new Fixture("reconstruction-deferred"))
+            {
+                const string name = "DynamicLiquidBottle/Glass";
+                var source = Build(fixture, name);
+                var report = Import(fixture, source, new Dictionary<string, ShaderBinding> {
+                    [name] = new ShaderBinding { Name = name, Guid = TargetShaderGuid, FileId = 4800000, Reconstructed = true }
+                });
+                Check.Equal(0, report.reusedShaders, "A reconstruction must not be reported as exact original reconnection during file import.");
+                Check.True(File.Exists(fixture.PathFor("project/Assets/Recovered/Legacy.shader")), "Original placeholder must remain available for editor recipe/schema/data checks.");
+            }
+        }
+
+        private static void TmpInclude()
+        {
+            foreach (var original in new[] { "Assets/TextMesh Pro/Shaders/SDFFunctions.hlsl", "Assets/TextMeshPro/Shaders/SDFFunctions.hlsl" })
+            {
+                string source = "#include_with_pragmas \"" + original + "\" // preserve comment\n#include \"Unrelated.hlsl\"\n";
+                var notes = new List<string>();
+                const string target = "Packages/com.unity.textmeshpro/Shaders/SDFFunctions.hlsl";
+                var fixedSource = ShaderSourceRecovery.RepairTmpIncludes(source, new[] { target }, path => false, notes, "Fixture.shader");
+                Check.True(fixedSource.Contains("#include_with_pragmas \"" + target + "\" // preserve comment") && fixedSource.Contains("#include \"Unrelated.hlsl\""), "Only the exact missing TMP include path may change.");
+                Check.True(notes.Single().Contains("RECONNECTED INCLUDE"), "An actual include reconnection must name its source and installed target.");
+                Check.Equal(source, ShaderSourceRecovery.RepairTmpIncludes(source, new[] { target }, path => true, new List<string>(), "Fixture.shader"), "An existing original include takes precedence.");
+                Check.Equal(source, ShaderSourceRecovery.RepairTmpIncludes(source, new string[0], path => false, new List<string>(), "Fixture.shader"), "An unavailable include must not receive an arbitrary TMP replacement.");
+                Check.Equal(source, ShaderSourceRecovery.RepairTmpIncludes(source, new[] { target, "Assets/TextMesh Pro/Shaders/SDFFunctions.hlsl" }, path => false, new List<string>(), "Fixture.shader"), "Ambiguous installed includes must remain unresolved.");
+            }
         }
     }
 }

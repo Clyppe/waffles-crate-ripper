@@ -43,24 +43,63 @@ namespace Waffles.CrateRipper
         internal static string[] IncompatibleProperties(string shaderName, IDictionary<string, string> expected,
             IDictionary<string, string> installed)
         {
-            var required = new Dictionary<string, string>(StringComparer.Ordinal);
+            var required = KnownProperties(shaderName);
             if (expected != null) foreach (var pair in expected) required[pair.Key] = pair.Value;
-            // A lost shader reference may expose no Properties block. These
-            // verified family contracts still reject same-name flat stand-ins.
-            if (shaderName == "DynamicLiquidBottle/Amber Liquid")
-            {
-                required["_FillLUT"] = "Texture2D"; required["_FillLevel"] = "Float";
-                required["_LiquidColor"] = "Vector"; required["_Absorption"] = "Vector";
-                required["_MotionOrigin"] = "Vector"; required["_IOR"] = "Float";
-            }
-            else if (shaderName == "DynamicLiquidBottle/Glass")
-            {
-                required["_FillLUT"] = "Texture2D"; required["_FillLevel"] = "Float";
-                required["_Absorption"] = "Vector"; required["_IOR"] = "Float";
-                required["_WallThickness"] = "Float"; required["_Imperfections"] = "Texture2D";
-            }
             return required.Where(pair => installed == null || !installed.TryGetValue(pair.Key, out var type) ||
-                PropertyType(type) != PropertyType(pair.Value)).Select(pair => pair.Key).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+                !CompatibleType(type, pair.Value)).Select(pair => pair.Key).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+        }
+
+        internal static Dictionary<string, string> KnownProperties(string name)
+        {
+            var result = new Dictionary<string, string>(StringComparer.Ordinal);
+            string numbers = "";
+            if (name == "DynamicLiquidBottle/Amber Liquid")
+            {
+                numbers = "_Density _Scattering _FillLevel _WaveIntensity _RippleIntensity _WaveFrequency _WaveSpeed _WavePhase _Roughness _IOR _SurfaceReflection _MotionGain _FlowGain _SloshDecay _ContactPinning _MeniscusHeight _MeniscusWidth _RefractionStrength _FoamDensity _FoamOpacity _Foam _Bubbles _BubbleDensity _BubbleSize _BubbleOpacity _BubbleRiseSpeed _BubblePhase _BubbleThreshold _LowQuality";
+                result["_LiquidColor"] = "Color"; result["_Absorption"] = "Vector"; result["_MotionOrigin"] = "Vector"; result["_FillLUT"] = "Texture2D";
+            }
+            else if (name == "DynamicLiquidBottle/Glass")
+            {
+                numbers = "_WallThickness _IOR _Roughness _NormalStrength _ScuffStrength _Haze _InnerSurface _FillLevel";
+                result["_Absorption"] = "Vector"; result["_LiquidTint"] = "Vector";
+                result["_FillLUT"] = "Texture2D"; result["_Imperfections"] = "Texture2D"; result["_WearMask"] = "Texture2D";
+            }
+            foreach (var property in numbers.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)) result[property] = "Float";
+            return result;
+        }
+
+        internal static bool CompatibleType(string left, string right)
+        {
+            left = PropertyType(left); right = PropertyType(right);
+            // AssetRipper labels native Color uniforms as Vector in some
+            // exported ShaderLab wrappers. Both occupy the original serialized
+            // four-component value; reconnection never converts those values.
+            return left == right || ((left == "Color" || left == "Vector") && (right == "Color" || right == "Vector"));
+        }
+
+        internal static string[] FourComponentDifferences(IDictionary<string, string> expected, IDictionary<string, string> installed)
+        {
+            if (expected == null || installed == null) return new string[0];
+            return expected.Where(pair => installed.TryGetValue(pair.Key, out var type) &&
+                PropertyType(type) != PropertyType(pair.Value) && CompatibleType(type, pair.Value)).Select(pair => pair.Key).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+        }
+
+        internal static string RepairTmpIncludes(string source, IEnumerable<string> installed, Func<string, bool> exists, IList<string> notes, string origin)
+        {
+            var candidates = installed.Distinct(StringComparer.Ordinal).ToArray();
+            return Regex.Replace(source, @"(?m)^[ \t]*#\s*include(?:_with_pragmas)?\s*""(Assets/TextMesh(?: Pro|Pro)/Shaders/SDFFunctions\.hlsl)""", match =>
+            {
+                string original = match.Groups[1].Value;
+                if (exists(original)) return match.Value;
+                if (candidates.Length != 1)
+                {
+                    notes.Add("UNRESOLVED INCLUDE " + original + " in " + origin + ": " +
+                        (candidates.Length == 0 ? "the compatible TMP SDFFunctions.hlsl is not installed; other TMP .cginc files were not substituted." : "multiple installed TMP include candidates exist; no source was guessed."));
+                    return match.Value;
+                }
+                notes.Add("RECONNECTED INCLUDE " + original + " -> " + candidates[0] + " in " + origin + ".");
+                return match.Value.Substring(0, match.Groups[1].Index - match.Index) + candidates[0] + "\"";
+            });
         }
 
         internal static string Limitation(string shaderName, IEnumerable<string> propertyNames)

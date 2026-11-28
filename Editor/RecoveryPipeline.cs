@@ -169,7 +169,7 @@ namespace Waffles.CrateRipper
                 cancellation.ThrowIfCancellationRequested();
                 ShaderBinding shader;
                 if (!asset.HasShaderSource && !string.IsNullOrEmpty(asset.ShaderName) && !string.IsNullOrEmpty(asset.Guid) &&
-                    shaderIndex.TryGetValue(asset.ShaderName, out shader) && CanReuseShader(asset, shader, report))
+                    shaderIndex.TryGetValue(asset.ShaderName, out shader) && !shader.Reconstructed && CanReuseShader(asset, shader, report))
                 {
                     shaderBindings[asset.Guid] = shader;
                     report.reusedShaders++;
@@ -658,7 +658,12 @@ namespace Waffles.CrateRipper
             // property schema, including texture/vector/number types.
             if (!string.IsNullOrEmpty(binding.ReplacementName)) return true;
             var mismatch = ShaderSourceRecovery.IncompatibleProperties(asset.ShaderName, asset.ShaderProperties, binding.PropertyTypes);
-            if (mismatch.Length == 0) return true;
+            if (mismatch.Length == 0)
+            {
+                var components = ShaderSourceRecovery.FourComponentDifferences(asset.ShaderProperties, binding.PropertyTypes);
+                if (components.Length != 0) AddUnique(report.warnings, "Shader Color/Vector metadata differs for " + asset.ShaderName + ": " + string.Join(", ", components) + ". Original serialized four-component values were preserved without conversion.");
+                return true;
+            }
             AddUnique(report.warnings, "Rejected same-name shader " + asset.ShaderName + ": installed implementation has missing or incompatible properties: " +
                 string.Join(", ", mismatch) + ". Original exported shader and all material inputs were retained.");
             return false;

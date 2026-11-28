@@ -61,17 +61,22 @@ namespace Waffles.CrateRipper
         // Exact-name reconnection and conservative visual approximations share
         // this entry point. It never edits renderers, geometry or object activity.
         internal static int RepairFolder(string assetFolder, IEnumerable<string> excludedShaderGuids = null)
+        { return RepairFolderWithInputs(assetFolder, excludedShaderGuids, null); }
+
+        internal static int RepairFolderWithInputs(string assetFolder, IEnumerable<string> excludedShaderGuids, string signedInputCache)
         {
             assetFolder = (assetFolder ?? "").Replace('\\', '/').TrimEnd('/');
             if (!AssetDatabase.IsValidFolder(assetFolder) || !assetFolder.StartsWith("Assets/", StringComparison.Ordinal))
                 throw new ArgumentException("Choose an existing recovered asset folder inside Assets.");
+            var notes = new List<string>();
+            ShaderIncludeRecovery.RepairFolder(assetFolder, notes);
             var bindings = UnityBindings.Shaders();
+            var reconstructedTargets = new Dictionary<string, Shader>(StringComparer.Ordinal);
             if (excludedShaderGuids != null)
             {
                 var excluded = new HashSet<string>(excludedShaderGuids, StringComparer.OrdinalIgnoreCase);
                 foreach (var key in bindings.Where(pair => excluded.Contains(pair.Value.Guid)).Select(pair => pair.Key).ToArray()) bindings.Remove(key);
             }
-            var notes = new List<string>();
             int repaired = 0;
             foreach (var guid in AssetDatabase.FindAssets("t:Material", new[] { assetFolder }))
             {
@@ -87,9 +92,27 @@ namespace Waffles.CrateRipper
                 bool unusable = IsUnusable(originalShader);
                 // Preserve valid authored shaders, including custom shaders with
                 // the same name as an SDK shader. Fallbacks are for damaged exports.
-                if (!unusable && (original == originalShader.name || !IsSurfaceFallback(originalShader.name))) continue;
+                if (!unusable && (original == originalShader.name || !IsSurfaceFallback(originalShader.name)))
+                {
+                    // Shader reconnection may already have happened in the pure
+                    // import phase. Signed lookup recovery remains independent
+                    // of shader replacement and preserves a working authored shader.
+                    if (KnownShaderRecovery.IsBottle(originalShader.name))
+                    {
+                        PreserveOriginal(assetFolder, path, originalShader, original, notes);
+                        rollback = new Material(material);
+                        Undo.RecordObject(material, "Restore original signed shader lookup");
+                        if (SignedShaderInputs.Apply(material, assetFolder, signedInputCache, notes, KnownShaderRecovery.IsReconstructed(originalShader)))
+                        {
+                            EditorUtility.SetDirty(material); AssetDatabase.SaveAssetIfDirty(material); repaired++;
+                            notes.Add(path + ": signed lookup input repaired; existing authored/compatible shader retained. See the original-data or analytic-approximation diagnostic above.");
+                        }
+                    }
+                    continue;
+                }
                 var snapshot = Capture(material);
                 Shader target = null;
+                bool reconstructed = false;
                 MaterialFallbackKind kind = MaterialFallbackKind.None;
                 if (bindings.TryGetValue(original, out var binding))
                 {
@@ -101,10 +124,24 @@ namespace Waffles.CrateRipper
                         ? ShaderSourceRecovery.IncompatibleProperties(original, expected, binding.PropertyTypes) : new string[0];
                     if (mismatch.Length == 0) target = BoundShader(binding);
                     else notes.Add("REJECTED " + path + ": same-name shader " + original + " has missing or incompatible properties: " + string.Join(", ", mismatch) + ".");
+                    var components = ShaderSourceRecovery.FourComponentDifferences(expected, binding.PropertyTypes);
+                    if (mismatch.Length == 0 && components.Length != 0)
+                        notes.Add("Color/Vector export metadata differs for " + string.Join(", ", components) + "; original serialized four-component values are preserved without conversion.");
                 }
                 // A previous surface approximation can reconnect to an original
                 // implementation installed later. Preserve it until one exists.
                 if (!unusable && (target == null || target == originalShader)) continue;
+                if (target == null || target == originalShader)
+                {
+                    if (!reconstructedTargets.TryGetValue(original, out target))
+                    {
+                        target = KnownShaderRecovery.Create(original, originalShader, assetFolder, notes);
+                        // Cache failure too: an incompatible project must not
+                        // create one failing shader asset for every material.
+                        reconstructedTargets[original] = target;
+                    }
+                }
+                reconstructed = KnownShaderRecovery.IsReconstructed(target);
                 if (target == null || target == originalShader)
                 {
                     bool transparent = snapshot.Number("_Surface", 0) > 0 ||
@@ -126,11 +163,17 @@ namespace Waffles.CrateRipper
                 material.shader = target;
                 if (kind != MaterialFallbackKind.None) ApplyFallback(material, snapshot, kind);
                 else RestoreSerializedInputs(material, rollback);
+                if (KnownShaderRecovery.IsBottle(target.name))
+                    SignedShaderInputs.Apply(material, assetFolder, signedInputCache, notes, reconstructed);
+                if (reconstructed)
+                {
+                    material.SetOverrideTag(KnownShaderRecovery.RecoveryTag, "Reconstructed DynamicLiquidBottle effect; original editable shader source unavailable");
+                }
                 if (string.IsNullOrEmpty(material.GetTag(OriginalTag, false, ""))) material.SetOverrideTag(OriginalTag, original);
                 EditorUtility.SetDirty(material);
                 AssetDatabase.SaveAssetIfDirty(material);
                 repaired++;
-                notes.Add(path + ": " + original + " -> " + target.name + (kind == MaterialFallbackKind.None
+                notes.Add(path + ": " + original + " -> " + target.name + (reconstructed ? " (RECONSTRUCTED compatible effect, not original shader source)" : kind == MaterialFallbackKind.None
                     ? (!string.IsNullOrEmpty(binding?.ReplacementName) ? " (compatible shader reconnection; saved material inputs preserved)" : " (same-name/property-compatible shader reconnection; saved material inputs preserved)")
                     : " (visual approximation: " + kind + ")"));
                 if (kind != MaterialFallbackKind.None)
@@ -178,15 +221,18 @@ namespace Waffles.CrateRipper
             {
                 var path = AssetDatabase.GUIDToAssetPath(guid);
                 var material = AssetDatabase.LoadAssetAtPath<Material>(path);
-                if (material == null || !IsUnusable(material.shader)) continue;
+                if (material == null) continue;
+                bool incompatibleRecipe = KnownShaderRecovery.IsReconstructed(material.shader) && !KnownShaderRecovery.ActiveUniversalPipeline();
+                if (!IsUnusable(material.shader) && !incompatibleRecipe) continue;
                 var name = material.GetTag(OriginalTag, false, "");
                 if (string.IsNullOrEmpty(name)) name = material.shader == null ? "(missing shader)" : material.shader.name;
-                result.Add("UNRESOLVED material shader " + path + ": " + name + ". " + ShaderSourceRecovery.Limitation(name, Capture(material).Names));
+                result.Add("UNRESOLVED material shader " + path + ": " + name + ". " +
+                    (incompatibleRecipe ? "The compatible reconstructed effect requires an active Universal Render Pipeline; this project's pipeline is different." : ShaderSourceRecovery.Limitation(name, Capture(material).Names)));
             }
             return result;
         }
 
-        private static string PhysicalPath(string assetPath)
+        internal static string PhysicalPath(string assetPath)
         {
             if (string.IsNullOrEmpty(assetPath)) return "";
             if (assetPath.StartsWith("Packages/", StringComparison.Ordinal))

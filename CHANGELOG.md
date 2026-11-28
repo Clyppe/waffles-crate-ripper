@@ -1,10 +1,13 @@
 # Changelog
 
-## Unreleased
+## 1.3.2 — 2026-11-28
 
 - Prefer recoverable authored custom shader source and includes over installed replacements; verify property types and texture dimensions before reconnecting same-name placeholder shaders.
 - Preserve complete serialized material inputs, orphan properties, keywords, render queue and disabled shader passes during shader reconnection.
 - Protect DynamicLiquidBottle liquid/glass, fill lookup and optical absorption effects from generic PBR fallbacks, with explicit diagnostics when their original implementation is unavailable.
+- Automatically reconstruct the verified 33-property liquid and 13-property glass shader families with compatible editable URP effects, explicitly labeled as reconstructions rather than recovered original source.
+- Preserve original signed bottle lookup data directly from supported input bundles as RFloat assets. Reject clamped/unsigned lookups and disclose the analytic volume approximation when native data is unavailable.
+- Reconnect missing TMP SDFFunctions.hlsl include paths only when one compatible canonical/installed TMP dependency exists; retain source backups and report missing dependencies.
 
 ## 1.3.1 — 2026-11-27
 
